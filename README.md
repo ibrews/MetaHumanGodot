@@ -248,3 +248,9 @@ The update also keeps the gaze driver enabled, converts eye input into the
 avatar eye frame, and maps Godot's actual `FT_*` Unified Expressions to ARKit
 shapes. Swan disables the Android-only face API, which its observed runtime did
 not export; optional HTC facial tracking remains runtime-dependent.
+
+Swan build 2 installs separately as **MH Swan LIVE Hands**
+(`com.agilelens.mhswanlive.hands`). The original Swan APK uses the unrecovered
+legacy signing key documented in the KB, so the working original is preserved.
+Aura continues to use `com.agilelens.mhswanlive.aura`. This is a sideload
+candidate, not a store upload or signing-key reset.
