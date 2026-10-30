@@ -31,6 +31,9 @@ func sample(node: Node3D, hand: int, kind: String, at: float, valid: bool = true
 
 
 func _init() -> void:
+	var exports := ConfigFile.new()
+	check(exports.load("res://export_presets.cfg") == OK and exports.has_section("preset.0.options") and exports.has_section("preset.1.options"), "each platform preset has its own export options")
+	check(exports.get_value("preset.0.options", "package/unique_name", "") == "com.agilelens.mhswanlive.aura" and exports.get_value("preset.1.options", "package/unique_name", "") == "com.agilelens.mhswanlive", "Aura and Swan export the intended distinct package identities")
 	var node := control()
 	sample(node, 1, "", 0.0)
 	sample(node, 1, "index", 0.1)
