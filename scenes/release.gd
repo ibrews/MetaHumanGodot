@@ -269,6 +269,10 @@ var _bs_prev_width := 380.0
 var _bs_dragging := false
 var _bs_rows := {}         # name -> {slider, spin, label}
 var _camera: Camera3D
+# VR eye-contact override: when set (by vr.gd to the XR/headset camera), the eye gaze aims here
+# instead of at _camera. _camera is repositioned to the orbit/hero rig every frame, so it can't be
+# used to track the viewer — this node reference side-steps that driver entirely. Null = use _camera.
+var _gaze_target: Node3D = null
 var _cam_attrs: CameraAttributesPractical
 var _preset_name: LineEdit
 var _preset_dd: OptionButton
@@ -723,6 +727,17 @@ func _setup_lights() -> void:
 	_rake.visible = false
 	add_child(_rake)
 
+# Called by vr.gd to make eye contact track the headset. Pass the XR camera to lock gaze onto the
+# viewer; pass null to fall back to the orbit/hero _camera. See _gaze_origin / _gaze_target.
+func set_vr_gaze_target(n: Node3D) -> void:
+	_gaze_target = n
+
+# World point the eyes should look at: the VR override if present, else the orbit/hero camera.
+func _gaze_origin() -> Vector3:
+	if _gaze_target != null:
+		return _gaze_target.global_transform.origin
+	return _camera.global_transform.origin
+
 func _setup_camera() -> void:
 	_camera = Camera3D.new(); _camera.name = "Camera3D"
 	_camera.near = 0.05; _camera.far = 100.0
@@ -1045,8 +1060,8 @@ func _update_eyes_iris(delta: float) -> void:
 	var capture_static := OS.has_environment("RELEASE_CAPTURE") and not _anim_active()
 	var off := Vector2.ZERO
 	if bool(p.get("eye_look_cam", true)) and _camera and _character and not capture_static:
-		# gaze toward the lens: head→camera direction projected into the model's local frame
-		var dir: Vector3 = (_camera.global_transform.origin - _head_world).normalized()
+		# gaze toward the viewer (VR override) or the lens: head→target direction in the model's frame
+		var dir: Vector3 = (_gaze_origin() - _head_world).normalized()
 		var loc: Vector3 = _character.global_transform.basis.inverse() * dir
 		off += Vector2(loc.x * IRIS_SIGN.x, loc.y * IRIS_SIGN.y) * IRIS_FOLLOW_K
 	elif not capture_static:
@@ -1898,7 +1913,7 @@ func _update_eyes(delta: float) -> void:
 	var look_cam := bool(p.get("eye_look_cam", true)) and _camera != null and not capture_static
 	var target: Vector3
 	if look_cam:
-		target = _camera.global_transform.origin
+		target = _gaze_origin()         # viewer (VR override) or the orbit/hero camera
 		_set_focal_from_world(target)   # keep the manual focal fields synced to the camera
 	else:
 		target = _focal_world()

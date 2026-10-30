@@ -87,9 +87,10 @@ Prebuilt demos (with a sample MetaHuman baked in) are on the
 
 - **Windows:** download `MetaHumanGodot-win64.zip`, unzip, run `MetaHumanGodot.exe`.
 - **macOS** (universal — Apple Silicon + Intel): download
-  `MetaHumanGodot-macos-universal.zip`, unzip, run `MetaHumanGodot.app`. Signed with
-  the Agile Lens Developer ID and **notarized by Apple** — it opens normally, no
-  Gatekeeper workarounds needed.
+  `MetaHumanGodot-macos-universal.zip`, unzip, run `MetaHumanGodot.app`. The app is
+  ad-hoc-signed (not notarized), so macOS quarantines the download on first launch:
+  either run `xattr -cr MetaHumanGodot.app` in Terminal, or open it once and approve
+  it under **System Settings → Privacy & Security → Open Anyway**.
 
 Screenshots and turntables save to `~/Pictures/MetaHumanGodot` (shown in the status
 bar after each capture).
@@ -203,3 +204,15 @@ automation** (one-shot export of the face/body/grooms, surface remapping, shader
 wiring, the ARKit morph bake, animation setup) is a separate, more involved
 offering and is **not** part of this public repo. If you want the turnkey workflow
 rather than hand-assembling `character.glb`, that's where to look.
+
+
+## Aura standalone port
+
+The Aura preset exports MH Aura LIVE (`com.agilelens.mhswanlive.aura`) using the Android XR vendor plugin. It opens in eye-contact and microphone mouth mode (D) so no controller is required. The original Pico project and source snapshot remain unchanged. Microphone mouth motion uses amplitude and zero-crossing brightness, not a phoneme model.
+
+## Things to Try
+
+1. Export the Aura preset with Godot 4.7 stable and matching Android templates.
+2. Install the resulting APK on XREAL Aura and open MH Aura LIVE.
+3. Grant microphone access and speak to exercise the mouth driver.
+4. Move your head to check eye contact; confirm both-eye visibility and comfort in headset.

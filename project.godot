@@ -14,11 +14,12 @@ compatibility/default_parent_skeleton_in_mesh_instance_3d=true
 
 [application]
 
-config/name="MetaHumanGodot"
+config/name="MH Aura LIVE"
 config/description="MetaHuman exported from UE5 5.7 → Blender → Godot 4.6 with MatMADNESS HumanShaders.
 First fleet run; documenting gotchas in the KB technique doc."
-run/main_scene="res://scenes/release.tscn"
-config/features=PackedStringArray("4.6", "Forward Plus")
+run/main_scene="res://scenes/vr.tscn"
+run/main_scene.flatshot="res://scenes/flat_shot.tscn"
+config/features=PackedStringArray("4.7", "Mobile")
 config/icon="res://icon.png"
 
 [display]
@@ -29,24 +30,66 @@ window/size/mode=0
 window/size/resizable=true
 window/size/borderless=false
 
+[audio]
+
+driver/enable_input=true
+
 [rendering]
 
-renderer/rendering_method="forward_plus"
-renderer/rendering_method.mobile="forward_plus"
+; Quest standalone: Forward+ (clustered) fails pipeline creation on the Adreno 740 Vulkan
+; driver under 4.7-beta3 (scene_shader_forward_clustered.cpp:503 → "Failed to link shaders").
+; The Mobile renderer is the supported standalone path. NOTE: the renderer is selected
+; before feature tags apply, so the `.mobile` override alone was ignored — the BASE method
+; must be forward_mobile. This project is Quest-only so that's fine.
+renderer/rendering_method="mobile"
+renderer/rendering_method.mobile="mobile"
 ; ASTC variants imported alongside S3TC so the macOS (universal/arm64) export can pack
 ; Apple-GPU textures. The Windows preset still packs S3TC only.
 textures/vram_compression/import_etc2_astc=true
 environment/subsurface_scattering/subsurface_scattering_quality=2
 environment/subsurface_scattering/subsurface_scattering_scale=0.08
-anti_aliasing/quality/msaa_3d=3
+; Quest standalone: MSAA + shadows trimmed from the PCVR build. The harness overrides
+; MSAA/SSAA per quality tier at runtime once XR initializes; these are the conservative
+; pre-XR defaults so the first frames aren't 8x MSAA on the Adreno.
+anti_aliasing/quality/msaa_3d=1
 anti_aliasing/quality/screen_space_aa=0
 anti_aliasing/quality/use_taa=false
-; SSAA: render 3D at 2x the 2160 output (4320 internal) then downsample. The thin
-; hair-card strands get many samples → far less shimmer, and MSAA 8x still resolves
-; the alpha_to_coverage edges at the higher internal res. scale=1.0 disables (MSAA only).
-scaling_3d/mode=0
-scaling_3d/scale=2.0
+scaling_3d/mode=1
+scaling_3d/scale=1.0
 environment/defaults/default_clear_color=Color(0.015, 0.017, 0.022, 1)
+; Shadow map back to 4096 + higher soft-shadow filter: shadows default OFF (a per-frame cost), so
+; when the user toggles them ON we'd rather they read crisp than blobby. The bigger map only costs
+; when shadows are enabled, so the default 72 is unaffected.
 lights_and_shadows/directional_shadow/size=4096
-lights_and_shadows/directional_shadow/soft_shadow_filter_quality=4
-lights_and_shadows/positional_shadow/soft_shadow_filter_quality=4
+lights_and_shadows/directional_shadow/soft_shadow_filter_quality=3
+lights_and_shadows/positional_shadow/soft_shadow_filter_quality=2
+
+[xr]
+
+openxr/enabled=true
+openxr/default_action_map="res://openxr_action_map.tres"
+shaders/enabled=true
+openxr/reference_space=2
+; Hand tracking: declare support so the app launches/runs with hands (no "pick up your
+; controllers" gate) — the goal is controller-free launch, not hand interaction per se.
+openxr/extensions/hand_tracking=true
+openxr/extensions/eye_gaze_interaction=true
+; ---- FACE TRACKING ----------------------------------------------------------------
+; /user/face_tracker NEVER registers unless the extension is switched on here. This is
+; independent of permissions: I chased granted=true for hours while the extension itself was
+; off, so the tracker could not have existed either way.
+; PICO implements the HTC facial-tracking extension -- the giveaway is XR_EYE_EXPRESSION_LEFT_BLINK_HTC
+; in PICO's own bundled openxr.h (SDK 3.4.0). That is also where BLINK comes from, so this one
+; setting is what unlocks real blinks as well as mouth shapes.
+openxr/extensions/htc/face_tracking=false
+openxr/extensions/androidxr/face_tracking=true
+openxr/extensions/androidxr/eye_tracking=true
+; Let the runtime raise its own permission prompts rather than depending on adb pm grant.
+openxr/extensions/automatically_request_runtime_permissions=true
+; Application SpaceWarp (Meta) — render at half rate, runtime reprojects to full Hz.
+; ★ OFF. We TESTED it on-device (Quest 3S 2026-06-14): it does present a smooth 72 from a 36 render,
+; BUT (a) it reprojects the alpha-tested hair/groom cards badly → they visibly SWIM/distort on head
+; movement (no clean motion vectors), and (b) ASW + dynamic shadows = the #370 left-eye blob. And we
+; don't need it: at Medium the app frame is ~12 ms, under the 13.8 ms native-72 budget, so the app
+; renders a clean native 72 with NO reprojection artifacts. Native wins decisively here.
+openxr/extensions/meta/application_space_warp=false
