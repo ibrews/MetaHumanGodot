@@ -216,3 +216,35 @@ The Aura preset exports MH Aura LIVE (`com.agilelens.mhswanlive.aura`) using the
 2. Install the resulting APK on XREAL Aura and open MH Aura LIVE.
 3. Grant microphone access and speak to exercise the mouth driver.
 4. Move your head to check eye contact; confirm both-eye visibility and comfort in headset.
+
+
+## Hands-only controls (build 2)
+
+Optical hand joints drive these controls directly; they do not depend on a
+controller B button or on eye tracking. Start with open fingers in view.
+
+| Gesture | Action while the controls panel is closed |
+|---|---|
+| Right thumb + index pinch, then release | Next mode A/B/C/D |
+| Left thumb + index pinch, then release | Previous mode |
+| Hold either thumb + index pinch for 0.9 seconds | Open or close controls; the hold does not also cycle mode |
+| Right thumb + middle pinch, then release | Select B: microphone mouth + mirrored head |
+| Left thumb + middle pinch, then release | Swap character |
+
+With controls open, aim the green dot by moving your **head**, then index-pinch
+and release over the same button to select it. The panel offers all four modes,
+character swap, mirror recenter/toggle, sensor-gaze vs eye-contact target,
+quality, lighting cycle, body idle, shadows, info and microphone permission/retry.
+Tracking loss and system-menu focus loss cancel pending pinches. Controller-
+inferred hand skeletons do not trigger these optical gestures. No gesture starts
+flight; existing stick locomotion and controller aiming remain available.
+
+Swan starts in B; Aura starts in D (microphone + eye contact). Real face mode A
+requires an actual face tracker supplied by the headset runtime. A granted
+permission alone does not supply one. The in-world status shows the available
+input, and the microphone restarts after a late permission grant.
+
+The update also keeps the gaze driver enabled, converts eye input into the
+avatar eye frame, and maps Godot's actual `FT_*` Unified Expressions to ARKit
+shapes. Swan disables the Android-only face API, which its observed runtime did
+not export; optional HTC facial tracking remains runtime-dependent.

@@ -82,7 +82,9 @@ openxr/extensions/eye_gaze_interaction=true
 ; in PICO's own bundled openxr.h (SDK 3.4.0). That is also where BLINK comes from, so this one
 ; setting is what unlocks real blinks as well as mouth shapes.
 openxr/extensions/htc/face_tracking=false
-openxr/extensions/androidxr/face_tracking=true
+openxr/extensions/htc/face_tracking.pico=true
+openxr/extensions/androidxr/face_tracking=false
+openxr/extensions/androidxr/face_tracking.aura=true
 openxr/extensions/androidxr/eye_tracking=true
 ; Let the runtime raise its own permission prompts rather than depending on adb pm grant.
 openxr/extensions/automatically_request_runtime_permissions=true

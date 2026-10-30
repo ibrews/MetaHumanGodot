@@ -1,22 +1,22 @@
 extends Node3D
 # VR harness for the MetaHumanGodot release tool (Godot 4.7-beta3, Fort 2026-06-11).
 #
-# Reuses the EXACT shipped release tool — its custom skin/eye/hair shaders, texture
-# wiring, LeaderPose rig, and moonlight/studio light setup — by instancing
+# Reuses the EXACT shipped release tool â€” its custom skin/eye/hair shaders, texture
+# wiring, LeaderPose rig, and moonlight/studio light setup â€” by instancing
 # release.tscn, then drops a stereo XR viewer in front of the character. No material
 # code is duplicated: whatever the desktop tool renders is what you see in the headset.
 #
-# CONTROLS — keyboard AND Touch controllers (both live):
-#   KEYBOARD: W/A/S/D fly · Q/E down/up · Shift boost · Space swap char ·
-#             F lighting · G face anim · H body idle · Tab cycle Mixamo pose ·
-#             T shadows · V ASW · I toggle info overlay · M mouse-look
-#   TOUCH:    left stick = fly (gaze-relative) · right stick X = smooth turn ·
-#             right stick Y = up/down · right grip = boost · left grip = brake
-#             A = swap char · B = lighting demo · X = face anim · Y = body idle
-#             left MENU = cycle quality tier · right stick CLICK = toggle eye contact
-#             left stick CLICK = toggle info overlay · left TRIGGER = shadows
+# CONTROLS â€” keyboard AND Touch controllers (both live):
+#   KEYBOARD: W/A/S/D fly Â· Q/E down/up Â· Shift boost Â· Space swap char Â·
+#             F lighting Â· G face anim Â· H body idle Â· Tab cycle Mixamo pose Â·
+#             T shadows Â· V ASW Â· I toggle info overlay Â· M mouse-look
+#   TOUCH:    left stick = fly (gaze-relative) Â· right stick X = smooth turn Â·
+#             right stick Y = up/down Â· right grip = boost Â· left grip = brake
+#             A = swap char Â· B = lighting demo Â· X = face anim Â· Y = body idle
+#             left MENU = cycle quality tier Â· right stick CLICK = toggle eye contact
+#             left stick CLICK = toggle info overlay Â· left TRIGGER = shadows
 #             right TRIGGER (hold) = aim the key light with your hand
-#   QUALITY:  keys 1/2/3/4 = Low/Medium/High/Epic · 0 = toggle auto-adaptive
+#   QUALITY:  keys 1/2/3/4 = Low/Medium/High/Epic Â· 0 = toggle auto-adaptive
 #             (auto-adaptive drops a tier if FPS can't hold the 72 Hz floor)
 #   INFO:     a worldspace stats panel (fps/tier/settings/state) + a controls
 #             legend float to the lower-left/right; ON by default on Quest, hide
@@ -26,7 +26,7 @@ extends Node3D
 # Fort), so swapping never loads a broken placeholder.
 #
 # The 2D menu CANNOT render into the headset (Godot composites flat Control UI only to
-# the desktop mirror, not the HMD) — worldspace-menu build is the next task. So the demo
+# the desktop mirror, not the HMD) â€” worldspace-menu build is the next task. So the demo
 # states below are ON by default as the in-headset substitute.
 #
 # Headset present  -> stereo Forward+, XROrigin/XRCamera in front of the character.
@@ -38,6 +38,11 @@ var _flat := false
 var _frame := 0
 var _smoke := false
 var _smoke_at := 120
+
+var _hand_controls: Node3D
+var _input_probe_clock := 0.0
+var _gaze_use_sensor := true
+var _face_validity_property := false
 
 var _xr_origin: XROrigin3D
 var _xr_cam: XRCamera3D
@@ -78,7 +83,7 @@ var _look_at_me := false
 var _rel_cam: Camera3D
 var _head_y := 1.55
 var _interactive_ready := false
-# Right trigger (held): "paint" the key light — orbit it to wherever the right hand points.
+# Right trigger (held): "paint" the key light â€” orbit it to wherever the right hand points.
 # mouse-look (toggle with M): rotate the play space, since head-look is the headset's job
 var _mouse_look := false
 var _mlook_down := false
@@ -86,7 +91,7 @@ var _mlook_down := false
 const FLY_SPEED := 1.6      # m/s
 const FLY_BOOST := 5.0
 const FLY_BRAKE := 0.3      # left grip = slow-mo precision move
-var _deadzone := 0.25       # radial deadzone — resting a thumb must NOT move you (env VR_DEADZONE)
+var _deadzone := 0.25       # radial deadzone â€” resting a thumb must NOT move you (env VR_DEADZONE)
 # Auto-recenter: learn each stick's true rest center from near-center readings and subtract
 # it, so a stick that drifts past the deadzone gets cancelled instead of creeping.
 var _bias_l := Vector2.ZERO
@@ -100,17 +105,17 @@ var _prewarm: Array = []
 
 # Quality tiers (GPU-intensive features scaled together). Switch manually with keys 1-4 or
 # the left controller menu button; auto-adaptive steps DOWN a tier if FPS can't hold 72.
-# STANDALONE QUEST ladder — far lighter than the PCVR build's (which topped out at SSAA 2x
+# STANDALONE QUEST ladder â€” far lighter than the PCVR build's (which topped out at SSAA 2x
 # / MSAA 8x). On the Adreno 740 even "Epic" here is conservative. ss<1.0 renders below the
 # per-eye target and upscales; fov is the fixed-foveation level (0=off .. 3=high).
-# Quality ladder — ★ ss MUST be 1.0. Supersampling (ss>1.0) renders as TORN HORIZONTAL STRIPES on
-# the Mobile/Vulkan + XR path (foveated/scaled draw region mismatches the framebuffer) — confirmed
+# Quality ladder â€” â˜… ss MUST be 1.0. Supersampling (ss>1.0) renders as TORN HORIZONTAL STRIPES on
+# the Mobile/Vulkan + XR path (foveated/scaled draw region mismatches the framebuffer) â€” confirmed
 # on-device, unusable. So the AA lever is MSAA (native scale, no stripe bug). MSAA also drives the
 # alpha-to-coverage on the grooms (see _to_standard) so the hair's hard alpha-cut edges stop
 # reading grainy. Default Medium = MSAA 2x (fits the ~2 ms native-72 headroom). High/Epic (4x/8x)
-# are the honest perf A/B — they may dip under 72, now visible in the panel since we render native.
+# are the honest perf A/B â€” they may dip under 72, now visible in the panel since we render native.
 # NOTE: changing MSAA at runtime reallocates the XR target; the Adreno usually survives it but a
-# cycle can occasionally flicker one frame — the pinned DEFAULT (set at init) is always clean.
+# cycle can occasionally flicker one frame â€” the pinned DEFAULT (set at init) is always clean.
 const QUALITY := [
 	{"name": "Low",    "ss": 1.0, "msaa": Viewport.MSAA_DISABLED, "fov": 2},
 	{"name": "Medium", "ss": 1.0, "msaa": Viewport.MSAA_2X,       "fov": 2},
@@ -138,11 +143,11 @@ var _q_key_down := [false, false, false, false]
 var _menu_btn_down := false
 var _adapt_key_down := false
 
-# Application SpaceWarp (Meta XR_FB_space_warp) — toggled live via the native extension's
+# Application SpaceWarp (Meta XR_FB_space_warp) â€” toggled live via the native extension's
 # set_enabled(). Project setting is ON so the extension is REQUESTED at session init (it can't
 # be toggled if it was never requested), but we start it disabled so the default look is the
 # clean native render. ON = app may render ~36 and the compositor reprojects to 72 (with the
-# known left-eye reprojection seam — that's the trade-off this toggle lets people judge).
+# known left-eye reprojection seam â€” that's the trade-off this toggle lets people judge).
 var _asw_ext = null   # untyped: the singleton's methods are resolved dynamically
 var _asw_on := false
 var _asw_key_down := false
@@ -161,23 +166,23 @@ func _ready() -> void:
 	# Gal's GLB is not deployed on Fort (assets repo ships the guy only). Gate the swap
 	# so pressing it never loads a broken/headless placeholder.
 	# ResourceLoader.exists (NOT FileAccess.file_exists): the GLB is an IMPORTED resource, so in the
-	# exported PCK the source path is remapped and FileAccess.file_exists returns false on-device —
+	# exported PCK the source path is remapped and FileAccess.file_exists returns false on-device â€”
 	# which is why the A-button swap silently did nothing in the standalone build.
 	_gal_available = ResourceLoader.exists("res://character_explainer.glb")
 	# The character (76 MB GLB + mesh/blendshape build) takes several seconds to load. We DON'T
-	# load it here — instead _boot() brings up the XR session + a "Loading…" panel first, submits
+	# load it here â€” instead _boot() brings up the XR session + a "Loadingâ€¦" panel first, submits
 	# a frame, THEN loads the character (the compositor holds the loading frame during the freeze)
-	# so the user sees "Loading…" instead of a black void.
+	# so the user sees "Loadingâ€¦" instead of a black void.
 	call_deferred("_boot")
 
 func _try_switch() -> void:
 	if not _gal_available:
-		print("[vr] char swap ignored — Gal assets (character_explainer.glb) not on this machine.")
+		print("[vr] char swap ignored â€” Gal assets (character_explainer.glb) not on this machine.")
 		return
 	if _switching or not (_rel and _rel.has_method("_switch_character")):
 		return
-	# The swap re-instantiates the GLB + rebuilds the rig → the main thread freezes for a few
-	# seconds. Put up the camera-locked "Loading…" panel and submit a few frames FIRST so the
+	# The swap re-instantiates the GLB + rebuilds the rig â†’ the main thread freezes for a few
+	# seconds. Put up the camera-locked "Loadingâ€¦" panel and submit a few frames FIRST so the
 	# compositor latches it (same trick as boot), then do the blocking rebuild, then drop the panel.
 	_switching = true
 	_build_loading_screen()
@@ -204,14 +209,14 @@ func _post_switch_fixup() -> void:
 	await get_tree().process_frame
 	_quest_mobile_materials()   # grooms attach a few frames after the rebuild
 	_apply_shadows()
-	# keep the standalone demo tuning (animated lighting off — per-frame shadow cost)
+	# keep the standalone demo tuning (animated lighting off â€” per-frame shadow cost)
 	if _rel and _rel.has_method("_set_color_cycle"):
 		_rel.call("_set_color_cycle", false)
 
 # ---- Quest standalone material conversion (Mobile renderer) -----------------
 # Replace each custom ShaderMaterial with a StandardMaterial3D built from the textures the
-# release tool already loaded. Plain PBR — no screen-space SSS (Mobile lacks it), no custom
-# wrapped-diffuse — but it compiles on the Adreno where the custom light() shaders don't.
+# release tool already loaded. Plain PBR â€” no screen-space SSS (Mobile lacks it), no custom
+# wrapped-diffuse â€” but it compiles on the Adreno where the custom light() shaders don't.
 func _quest_mobile_materials() -> void:
 	var swapped := 0
 	# owned=false: release.gd's meshes are runtime-instantiated with no owner, so the default
@@ -265,7 +270,7 @@ const BOOT_AS_HER := false   # test hook: boot directly as Gal to verify her mat
 func _to_standard(sm: ShaderMaterial) -> StandardMaterial3D:
 	var path := sm.shader.resource_path.get_file() if sm.shader else ""
 	var st := StandardMaterial3D.new()
-	# NOTE: order matters — "eyelash" contains "eye", so test hair/eyelash before eye.
+	# NOTE: order matters â€” "eyelash" contains "eye", so test hair/eyelash before eye.
 	if path.contains("skin_shader"):
 		st.albedo_texture = sm.get_shader_parameter("texture_albedo")
 		var nt = sm.get_shader_parameter("texture_normal")
@@ -288,7 +293,7 @@ func _to_standard(sm: ShaderMaterial) -> StandardMaterial3D:
 		if not (col is Color):
 			col = sm.get_shader_parameter("lash_color")
 		var hc: Color = col if col is Color else Color(0.2, 0.14, 0.08)
-		# Keep the brown — earlier ×1.7 + emission washed it to white. Modest lift + matte.
+		# Keep the brown â€” earlier Ã—1.7 + emission washed it to white. Modest lift + matte.
 		var bright := Color(clampf(hc.r * 1.25, 0, 1), clampf(hc.g * 1.25, 0, 1), clampf(hc.b * 1.25, 0, 1))
 		st.albedo_color = bright
 		st.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
@@ -296,7 +301,7 @@ func _to_standard(sm: ShaderMaterial) -> StandardMaterial3D:
 		st.alpha_antialiasing_mode = BaseMaterial3D.ALPHA_ANTIALIASING_ALPHA_TO_COVERAGE
 		# Anisotropic mipmap filtering: the groom atlas minifies hard at head distance, so without it
 		# the thin strands alias into static "grain". Aniso + trilinear mips is what actually attacks
-		# that on a mobile GPU (MSAA can't — it only AAs geometry edges, not the alpha texture).
+		# that on a mobile GPU (MSAA can't â€” it only AAs geometry edges, not the alpha texture).
 		st.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 		st.cull_mode = BaseMaterial3D.CULL_DISABLED
 		st.roughness = 0.9                  # matte: less cool-rim sheen washing it white
@@ -307,9 +312,9 @@ func _to_standard(sm: ShaderMaterial) -> StandardMaterial3D:
 			st.albedo_color = Color(0, 0.9, 0.9); st.emission = Color(0, 0.9, 0.9)  # grooms = CYAN
 		var cov = sm.get_shader_parameter("coverage_atlas")
 		var use_red := bool(sm.get_shader_parameter("use_red_mask")) if sm.get_shader_parameter("use_red_mask") != null else false
-		# Coverage → ALPHA, RGB white. Prefer the OFFLINE-baked `<atlas>_alpha.png` (instant load).
-		# The old runtime per-pixel bake blocked the main thread ~2-3 s at startup → stalled XR
-		# frame submission → Adreno GPU faults / corruption. Offline bake removes that entirely.
+		# Coverage â†’ ALPHA, RGB white. Prefer the OFFLINE-baked `<atlas>_alpha.png` (instant load).
+		# The old runtime per-pixel bake blocked the main thread ~2-3 s at startup â†’ stalled XR
+		# frame submission â†’ Adreno GPU faults / corruption. Offline bake removes that entirely.
 		if cov is Texture2D:
 			var stem := String(cov.resource_path).get_file().get_basename()
 			var pre := "res://%s_alpha.png" % stem
@@ -350,7 +355,7 @@ func _to_standard(sm: ShaderMaterial) -> StandardMaterial3D:
 	if a:
 		st.albedo_texture = a
 	else:
-		# floor/backdrop shaders are procedural — approximate with the project clear colour.
+		# floor/backdrop shaders are procedural â€” approximate with the project clear colour.
 		st.albedo_color = Color(0.05, 0.055, 0.07)
 		st.roughness = 1.0
 		if DBG_BLOB:
@@ -420,13 +425,13 @@ func _boot() -> void:
 	_menu_on = OS.has_environment("VR_MENU")
 	_is_android = OS.get_name() == "Android"
 	if ok:
-		# 1) Bring up the XR session + camera + a "Loading…" panel FIRST, and submit a few frames
+		# 1) Bring up the XR session + camera + a "Loadingâ€¦" panel FIRST, and submit a few frames
 		#    so the compositor has the loading image, BEFORE the multi-second character load.
 		_enable_xr(xr)
 		_build_loading_screen()
 		for _i in range(6):
 			await get_tree().process_frame
-		# 2) Heavy character load — the main thread freezes ~4-9 s; the compositor holds the last
+		# 2) Heavy character load â€” the main thread freezes ~4-9 s; the compositor holds the last
 		#    submitted frame (the loading panel) the whole time instead of going black.
 		_load_character()
 		await get_tree().process_frame
@@ -473,12 +478,12 @@ func _load_character() -> void:
 	if OS.get_name() == "Android":
 		_quest_mobile_materials()
 
-# Camera-locked "Loading…" panel shown while the character loads (see _boot).
+# Camera-locked "Loadingâ€¦" panel shown while the character loads (see _boot).
 func _build_loading_screen() -> void:
 	_loading = Label3D.new()
 	_loading.name = "LoadingScreen"
 	_loading.text = "Digital Human Test\n" \
-		+ "Featuring Epic Games MetaHumans,\nrunning in the Godot engine\n\nLoading…"
+		+ "Featuring Epic Games MetaHumans,\nrunning in the Godot engine\n\nLoadingâ€¦"
 	_loading.font_size = 56
 	_loading.pixel_size = 0.0013
 	_loading.billboard = BaseMaterial3D.BILLBOARD_DISABLED
@@ -501,15 +506,15 @@ func _remove_loading_screen() -> void:
 	_loading = null
 	print("[vr] loading screen removed; character ready")
 
-# Required Unreal attribution (EULA §7a) rendered as 3D text laid on the studio floor —
+# Required Unreal attribution (EULA Â§7a) rendered as 3D text laid on the studio floor â€”
 # the in-headset equivalent of the desktop build's 2D credits screen (flat Control UI does
 # not composite into the HMD). Visible in-build, satisfies the credit requirement.
 func _build_floor_credits() -> void:
 	var lbl := Label3D.new()
 	lbl.name = "FloorCredits"
-	lbl.text = "MetaHumanGodot uses Unreal® Engine. Unreal® is a trademark or registered\n" \
+	lbl.text = "MetaHumanGodot uses UnrealÂ® Engine. UnrealÂ® is a trademark or registered\n" \
 		+ "trademark of Epic Games, Inc. in the United States of America and elsewhere.\n" \
-		+ "Unreal® Engine, Copyright 1998 – 2026, Epic Games, Inc. All rights reserved.\n" \
+		+ "UnrealÂ® Engine, Copyright 1998 â€“ 2026, Epic Games, Inc. All rights reserved.\n" \
 		+ "MetaHuman is a trademark of Epic Games. This product is not affiliated with,\n" \
 		+ "sponsored by, or endorsed by Epic Games."
 	lbl.font_size = 64
@@ -528,7 +533,7 @@ func _build_floor_credits() -> void:
 
 # Keep BOTH characters' GLB scene + textures resident in the ResourceLoader cache so the
 # first Guy<->Gal toggle doesn't stall on a cold 46-76 MB disk read. (release.gd still
-# re-instantiates the mesh on swap — a smaller GPU-upload cost — but no disk I/O.)
+# re-instantiates the mesh on swap â€” a smaller GPU-upload cost â€” but no disk I/O.)
 func _prewarm_characters() -> void:
 	var paths := ["res://character.glb", "res://character_explainer.glb"]
 	var dir := DirAccess.open("res://")
@@ -556,14 +561,14 @@ func _start_demo() -> void:
 		# the face reads as "stuck on a loop" no matter what the wearer does. Off by default
 		# here; X on the left controller still toggles it back for a demo-reel look.
 		_rel.call("_set_face_anim", not MIRROR_MODE)
-	# Animated hue-cycle lighting re-renders the directional shadow map every frame — on the
+	# Animated hue-cycle lighting re-renders the directional shadow map every frame â€” on the
 	# Adreno that intermittently blows the 13.8 ms (72 Hz) budget, so the compositor halves to
 	# 36. Keep it OFF on standalone (static moonlight) for a stable 72; on PCVR it's free.
 	if _rel.has_method("_set_color_cycle"):
 		_rel.call("_set_color_cycle", not _is_android)
 	# Groom shadows on the face: the opt-in hair-rake light skims the hairline so the
 	# hair cards throw a crisp forehead shadow (off by default; doesn't disturb the rig).
-	# On standalone the extra shadow-casting spot is another per-frame cost — skip it.
+	# On standalone the extra shadow-casting spot is another per-frame cost â€” skip it.
 	if _rel.has_method("_set_rake") and not _is_android:
 		_rel.call("_set_rake", true)
 	# Hair-card noise: raise the coverage alpha_threshold a touch (sparser = less wispy
@@ -591,10 +596,10 @@ func _enable_xr(xr: XRInterface) -> void:
 	_adaptive = _envf("VR_ADAPTIVE", 1.0) > 0.5
 	_is_android = OS.get_name() == "Android"
 	if _is_android:
-		# Default Medium (native 1680×1760, fov 2): the app frame is ~12 ms here, under the 13.8 ms
-		# native-72 budget, so it holds a clean 72 with no reprojection. No adaptive — runtime
+		# Default Medium (native 1680Ã—1760, fov 2): the app frame is ~12 ms here, under the 13.8 ms
+		# native-72 budget, so it holds a clean 72 with no reprojection. No adaptive â€” runtime
 		# render-config changes can corrupt on the Adreno, so the tier is pinned; the user cycles
-		# manually with the left menu (fov only — see QUALITY).
+		# manually with the left menu (fov only â€” see QUALITY).
 		_quality_idx = 1          # Medium
 		_adaptive = false
 		ADAPT_FLOOR = 0
@@ -606,11 +611,11 @@ func _enable_xr(xr: XRInterface) -> void:
 			if String(QUALITY[i]["name"]).to_lower() == qn:
 				_quality_idx = i
 	# ASW is OFF (see project.godot): native render avoids the groom-swim + #370 seam, and the app is
-	# fast enough for native 72 without it. We DON'T touch OpenXRFbSpaceWarpExtension at all — merely
+	# fast enough for native 72 without it. We DON'T touch OpenXRFbSpaceWarpExtension at all â€” merely
 	# requesting/configuring it engages the half-rate swapchain. _asw_on stays false.
 	_asw_on = false
 	_apply_quality(_quality_idx)
-	# Info panel is HIDDEN on a fresh boot (clean first impression) — a new user just sees the
+	# Info panel is HIDDEN on a fresh boot (clean first impression) â€” a new user just sees the
 	# character. Toggle it on with the left stick click / I. It's BUILT below (once _xr_cam exists,
 	# since it parents to the camera). Perf is logged to logcat as [perf] regardless of visibility.
 	_hud_on = OS.has_environment("VR_HUD")
@@ -636,13 +641,13 @@ func _enable_xr(xr: XRInterface) -> void:
 	_ctl_right.tracker = "right_hand"
 	_xr_origin.add_child(_ctl_right)
 	add_child(_xr_origin)
-	# Default stand (character not loaded yet — the loading screen is camera-locked so this is
+	# Default stand (character not loaded yet â€” the loading screen is camera-locked so this is
 	# just a sane world position). _frame_to_character() re-stands us once the character exists.
 	_xr_origin.global_position = Vector3(0, 0, 1.1)
 	_xr_origin.look_at(Vector3(0, 0, 0), Vector3.UP)
 	# Build the info overlay now that _xr_cam exists (it parents to the camera so it tracks gaze).
 	_build_hud()
-	print("[vr] OpenXR initialized -> stereo Forward+ (loading…).")
+	print("[vr] OpenXR initialized -> stereo Forward+ (loadingâ€¦).")
 
 # Re-stand the viewer to face the loaded character (called after the GLB is in the tree).
 func _frame_to_character() -> void:
@@ -666,13 +671,13 @@ func _frame_to_character() -> void:
 	_xr_origin.look_at(Vector3(target.x, 0.0, target.z), Vector3.UP)
 	print("[vr] framed viewer at ", stand, " facing head y=", target.y)
 
-# Worldspace perf HUD — a Label3D floating to the viewer's left, billboarded, showing live
+# Worldspace perf HUD â€” a Label3D floating to the viewer's left, billboarded, showing live
 # fps / frame time / tier / per-eye render size. Visible in headset screenshots so on-device
 # perf can be read without a logcat round-trip. Updated once per second in _update_perf.
 func _build_hud() -> void:
 	# ONE info panel anchored off to the LEFT of view: live stats on top, a compact controls footer
 	# below. A single left-aligned label (not two side-by-side columns) so text can NEVER overlap in
-	# the centre of view — the old two-column layout collided in the middle. Hidden on fresh boot;
+	# the centre of view â€” the old two-column layout collided in the middle. Hidden on fresh boot;
 	# toggle with the left stick click / I.
 	_hud = Label3D.new()
 	_hud.name = "InfoPanel"
@@ -717,22 +722,22 @@ func _toggle_asw() -> void:
 		print("[vr] ASW disabled in this build (forces 36 fps + godot_openxr_vendors#370 on this stack)")
 		return
 	if _asw_ext == null:
-		print("[vr] ASW toggle ignored — XR_FB_space_warp extension not available")
+		print("[vr] ASW toggle ignored â€” XR_FB_space_warp extension not available")
 		return
 	_set_asw(not _asw_on)
 
 # ASW and dynamic shadows are kept MUTUALLY EXCLUSIVE. The left-eye reprojection seam is the
-# ASW-plus-shadow-map bug (godot_openxr_vendors#370 — "the shadow map is drawn in the left eye"),
+# ASW-plus-shadow-map bug (godot_openxr_vendors#370 â€” "the shadow map is drawn in the left eye"),
 # so turning ASW on force-disables shadows (and vice-versa). Result: the artifact can never appear,
 # and ASW becomes a clean win. The two setters call each other only on the ON edge, and the callee
-# always turns the OTHER off (never on) — so there's no recursion.
+# always turns the OTHER off (never on) â€” so there's no recursion.
 func _set_asw(on: bool) -> void:
 	_asw_on = on
 	if _asw_ext and _asw_ext.has_method("set_enabled"):
 		_asw_ext.set_enabled(on)
 	if on and _shadows_on:
 		_set_shadows(false)
-	print("[vr] ASW ", ("ON (36→72 reproject; shadows forced off)" if on else "OFF (native rate)"))
+	print("[vr] ASW ", ("ON (36â†’72 reproject; shadows forced off)" if on else "OFF (native rate)"))
 
 func _update_perf(dt: float) -> void:
 	_perf_t += dt
@@ -750,8 +755,8 @@ func _update_perf(dt: float) -> void:
 		var rts: Vector2 = _xr_iface.get_render_target_size()
 		eye = "%dx%d" % [int(rts.x), int(rts.y)]
 	# Live feature/toggle state (read from the release tool so the panel never drifts from truth).
-	var who := "—"
-	var pose := "—"
+	var who := "â€”"
+	var pose := "â€”"
 	var light_on := false
 	var face_on := false
 	var body_on := false
@@ -769,7 +774,7 @@ func _update_perf(dt: float) -> void:
 	if _hud and _hud_on:
 		var col := Color(0.5, 1.0, 0.6) if fps >= 71.0 else (Color(1.0, 0.85, 0.3) if fps >= 60.0 else Color(1.0, 0.4, 0.4))
 		_hud.modulate = col
-		_hud.text = "fps %.0f   (%.1f ms)\nchar %s   pose %s\ntier %s   fov %d\nshadows %s   lighting %s\nface %s   body %s\nmirror %s   draw %d   vmem %.0fMB\n\n— controls —\nA swap char   B lighting demo\nX face   Y body   L-menu quality\nL-trig shadows   R-stick MIRROR on/off\nR-trig: aim light   L-stick hide" \
+		_hud.text = "fps %.0f   (%.1f ms)\nchar %s   pose %s\ntier %s   fov %d\nshadows %s   lighting %s\nface %s   body %s\nmirror %s   draw %d   vmem %.0fMB\n\nâ€” controls â€”\nA swap char   B lighting demo\nX face   Y body   L-menu quality\nL-trig shadows   R-stick MIRROR on/off\nR-trig: aim light   L-stick hide" \
 			% [fps, proc_ms, who, pose, q["name"], int(q["fov"]), \
 			_on(_shadows_on), _on(light_on), _on(face_on), _on(body_on), _mirror_state(), draw, vmem]
 
@@ -795,8 +800,8 @@ func _update_adaptive(dt: float) -> void:
 		return
 	_fps_t = 0.0
 	var fps := Engine.get_frames_per_second()
-	# Sustained below the 72 Hz floor → drop a tier. Sustained comfortably above with a
-	# tier in hand → climb back (long window so it doesn't oscillate).
+	# Sustained below the 72 Hz floor â†’ drop a tier. Sustained comfortably above with a
+	# tier in hand â†’ climb back (long window so it doesn't oscillate).
 	if fps < 67.0 and _quality_idx > ADAPT_FLOOR:
 		_fps_high = 0
 		_fps_low += 1
@@ -839,7 +844,7 @@ func _envf(n: String, d: float) -> float:
 
 # ---- worldspace menu (VR_MENU=1) --------------------------------------------
 # Reparent the release tool's actual 2D UI (its CanvasLayers) into a SubViewport, show
-# that on a worldspace quad, and forward a right-controller ray as mouse input — so the
+# that on a worldspace quad, and forward a right-controller ray as mouse input â€” so the
 # real sliders/buttons work in-headset without rebuilding them.
 func _build_menu() -> void:
 	_menu_vp = SubViewport.new()
@@ -919,7 +924,7 @@ func _process(dt: float) -> void:
 	_dt_last = dt
 	if MIRROR_MODE and _mirror_on:
 		_mirror_tick()
-	if HANDS_VISIBLE and _variant_hands:
+	if HANDS_VISIBLE:
 		_hands_tick()
 	if EYES_ENABLED:
 		_eyes_tick()
@@ -929,6 +934,10 @@ func _process(dt: float) -> void:
 		_blink_tick(_dt_last)
 	if VOICE_DRIVEN_MOUTH and _variant_face == "voice":
 		_voice_tick(_dt_last)
+	_input_probe_clock += dt
+	if _input_probe_clock >= 1.0:
+		_input_probe_clock = 0.0
+		_refresh_microphone()
 	_handle_keys()
 	_handle_controllers()
 	_fly(dt)
@@ -1019,10 +1028,10 @@ func _handle_keys() -> void:
 func _cycle_anim() -> void:
 	if _rel == null or not _rel.has_method("_select_body_anim"):
 		return
-	# Gal's explainer GLB is a static bake (no skeleton / AnimationPlayer) — cycling Mixamo poses
+	# Gal's explainer GLB is a static bake (no skeleton / AnimationPlayer) â€” cycling Mixamo poses
 	# on her does nothing but a rigid sway, so skip it and surface why in the panel.
 	if String(_rel.get("_char_key")) == "her":
-		print("[vr] pose cycle skipped — Gal is a static bake (no skeleton)")
+		print("[vr] pose cycle skipped â€” Gal is a static bake (no skeleton)")
 		return
 	_anim_idx = (_anim_idx + 1) % ANIMS.size()
 	_rel.call("_select_body_anim", ANIMS[_anim_idx])
@@ -1030,12 +1039,12 @@ func _cycle_anim() -> void:
 	print("[vr] body clip -> ", ANIMS[_anim_idx])
 
 # Toggle shadow casting on every light in the scene. On the Adreno the shadow maps are both a
-# real per-frame cost AND read blobby/low-res — this lets the user A/B them live (B button / T).
+# real per-frame cost AND read blobby/low-res â€” this lets the user A/B them live (B button / T).
 func _toggle_shadows() -> void:
 	_set_shadows(not _shadows_on)
 
 func _set_shadows(on: bool) -> void:
-	# Note: with ASW on, shadows-on reintroduces the #370 left-eye seam — that's the visible cost
+	# Note: with ASW on, shadows-on reintroduces the #370 left-eye seam â€” that's the visible cost
 	# this A/B is meant to show. We DON'T try to auto-disable ASW here (it can't be cleanly toggled
 	# off at runtime on this stack, which would just leave a false "ASW off" readout). Default off.
 	_shadows_on = on
@@ -1056,7 +1065,7 @@ func _toggle_look_at_me() -> void:
 	if pd is Dictionary:
 		pd["eye_look_cam"] = _look_at_me
 	# Point release.gd's eye gaze at the headset (or release it). Passing the node means the gaze
-	# auto-tracks the viewer with no per-frame parking — and it survives release.gd's camera driver,
+	# auto-tracks the viewer with no per-frame parking â€” and it survives release.gd's camera driver,
 	# which repositions its own _camera to the orbit rig every frame (so parking _camera never worked).
 	if _rel and _rel.has_method("set_vr_gaze_target"):
 		_rel.set_vr_gaze_target(_xr_cam if _look_at_me else null)
@@ -1072,10 +1081,10 @@ func _update_interactive(_dt: float) -> void:
 		_head_y = hy if (hy > 0.5 and hy < 3.0) else 1.55
 		var pd0 = _rel.get("p")
 		if pd0 is Dictionary:
-			pd0["eye_look_cam"] = false   # idle eyes until the viewer toggles eye contact
+			pd0["eye_look_cam"] = _gaze_node != null # The live gaze target must actually drive the eyes.
 		if _rel_cam != null:
 			_interactive_ready = true
-	# (Eye contact no longer parks _rel_cam here — release.gd's camera driver overwrote it every
+	# (Eye contact no longer parks _rel_cam here â€” release.gd's camera driver overwrote it every
 	# frame. The gaze now targets the XR camera directly via _rel.set_vr_gaze_target in _toggle_look_at_me.)
 	if _ctl_right and _ctl_right.get_float("trigger") > 0.5:
 		_aim_key_light()
@@ -1101,7 +1110,7 @@ func _aim_key_light() -> void:
 func _handle_controllers() -> void:
 	if _ctl_right == null:
 		return
-	# A = swap char · B = lighting · grip = boost (read in _fly)
+	# A = swap char Â· B = lighting Â· grip = boost (read in _fly)
 	var a: bool = _ctl_right.is_button_pressed("ax_button")
 	if _edge(a, _a_down):
 		_try_switch()
@@ -1113,13 +1122,13 @@ func _handle_controllers() -> void:
 		_cycle_variant()
 	_b_down = b
 	# Right thumbstick click = toggle EYE CONTACT (gaze locks onto the viewer). (The old Mixamo
-	# pose-cycle was unmapped here — those clips only snap the head on the standalone rig.)
+	# pose-cycle was unmapped here â€” those clips only snap the head on the standalone rig.)
 	var rsc: bool = _ctl_right.is_button_pressed("primary_click")
 	if _edge(rsc, _rstick_click_down):
 		_toggle_mirror()
 	_rstick_click_down = rsc
-	# Right trigger (held) = paint the key light to where the right hand points — see _update_interactive.
-	# Left menu button = cycle quality tier (Low→Medium→High→Epic→Low), disables adaptive.
+	# Right trigger (held) = paint the key light to where the right hand points â€” see _update_interactive.
+	# Left menu button = cycle quality tier (Lowâ†’Mediumâ†’Highâ†’Epicâ†’Low), disables adaptive.
 	if _ctl_left:
 		var mb: bool = _ctl_left.is_button_pressed("menu_button")
 		if _edge(mb, _menu_btn_down):
@@ -1127,7 +1136,7 @@ func _handle_controllers() -> void:
 			_apply_quality((_quality_idx + 1) % QUALITY.size())
 		_menu_btn_down = mb
 	if _ctl_left:
-		# X = face anim · Y = body idle (left controller)
+		# X = face anim Â· Y = body idle (left controller)
 		var x: bool = _ctl_left.is_button_pressed("ax_button")
 		if _edge(x, _x_down):
 			_toggle_rel("_set_face_anim", "_face_anim_on")
@@ -1193,7 +1202,7 @@ func _fly(dt: float) -> void:
 		_xr_origin.global_position += move * sp * dt
 
 # Full stick processing: subtract the learned rest center (auto-recenter), apply a radial
-# deadzone with rescale, then a square response curve (gentle near center → full at edge,
+# deadzone with rescale, then a square response curve (gentle near center â†’ full at edge,
 # which kills the "drifting slowly" feel). is_left picks which bias to learn/use.
 func _stick(raw: Vector2, is_left: bool) -> Vector2:
 	# Learn the rest center ONLY from near-center readings (when the stick isn't really
@@ -1207,7 +1216,7 @@ func _stick(raw: Vector2, is_left: bool) -> Vector2:
 	return _dz(v)
 
 # Radial deadzone with rescale + square curve: output is 0 until the stick passes the
-# deadzone, then ramps 0 → full with a gentle (squared) toe so small deflections barely move.
+# deadzone, then ramps 0 â†’ full with a gentle (squared) toe so small deflections barely move.
 func _dz(v: Vector2) -> Vector2:
 	var m := v.length()
 	if m < _deadzone:
@@ -1408,6 +1417,8 @@ func _hands_tick() -> void:
 		var live: bool = t != null and t is XRHandTracker and (t as XRHandTracker).has_tracking_data
 		# The skinned mesh poses itself via XRHandModifier3D; dots are only for runtimes that
 		# don't provide one, so never draw both.
+		if hi < _hand_roots.size():
+			(_hand_roots[hi] as Node3D).visible = live and _variant_hands
 		if not live or _hand_mesh_ok[hi]:
 			for d in dots:
 				(d as MeshInstance3D).visible = false
@@ -1420,7 +1431,7 @@ func _hands_tick() -> void:
 			var mi := dots[j] as MeshInstance3D
 			if ht.get_hand_joint_flags(j) & XRHandTracker.HAND_JOINT_FLAG_POSITION_VALID:
 				mi.transform = ht.get_hand_joint_transform(j)
-				mi.visible = true
+				mi.visible = _variant_hands
 			else:
 				mi.visible = false
 	if not _hands_logged and seen > 0:
@@ -1461,43 +1472,66 @@ func _setup_eyes() -> void:
 	add_child(_gaze_node)
 	_gaze_node.global_position = _xr_cam.global_transform.origin
 	_rel.set_vr_gaze_target(_gaze_node)
+	var pd = _rel.get("p")
+	if pd is Dictionary:
+		pd["eye_look_cam"] = true
 	var t := XRServer.get_tracker(GAZE_PATH)
 	print("[eyes] gaze target wired; eye-gaze tracker ", "present" if t != null else "ABSENT",
 		" (falling back to eye contact)" if t == null else "")
 
 
+func _reflected_gaze_direction(pose_basis: Basis) -> Vector3:
+	var origin_basis := _xr_origin.global_basis if _xr_origin != null else Basis.IDENTITY
+	var camera_basis := _xr_cam.global_basis if _xr_cam != null else Basis.IDENTITY
+	# Eye pose is in tracking space. Remove the CURRENT head rotation so head
+	# movement is not mistaken for eye movement, then mirror in avatar space.
+	var local_dir := camera_basis.inverse() * (origin_basis * (-pose_basis.z))
+	var eye_angles := Basis.looking_at(local_dir, Vector3.UP).get_euler()
+	var mirrored_eye := Basis.from_euler(Vector3(eye_angles.x, -eye_angles.y, -eye_angles.z))
+	var mirrored_head := Basis.IDENTITY
+	if _mirror_on:
+		var h := (_mir_ref_inv * camera_basis).get_euler()
+		mirrored_head = Basis.from_euler(Vector3(h.x, -h.y, -h.z))
+	return (_mir_cf * mirrored_head * mirrored_eye * Vector3.FORWARD).normalized()
+
+
+func _avatar_eye_origin() -> Vector3:
+	var sk = _rel.get("_face_eye_skel") if _rel != null else null
+	if sk is Skeleton3D and is_instance_valid(sk):
+		var left := int(_rel.get("_eye_bone_l"))
+		var right := int(_rel.get("_eye_bone_r"))
+		if left >= 0 and right >= 0:
+			return sk.global_transform * ((sk.get_bone_global_pose(left).origin + sk.get_bone_global_pose(right).origin) * 0.5)
+	if _mir_skel != null and is_instance_valid(_mir_skel) and _mir_head >= 0:
+		return _mir_skel.global_transform * _mir_skel.get_bone_global_pose(_mir_head).origin
+	return _rel.global_position + Vector3.UP * 1.6 if _rel != null else Vector3.ZERO
+
+
 func _eyes_tick() -> void:
 	if _gaze_node == null or _xr_cam == null:
 		return
-	var cam := _xr_cam.global_transform
 	var t := XRServer.get_tracker(GAZE_PATH)
 	var live := false
-	if t != null and t is XRPositionalTracker:
-		# Godot names the tracker's pose after the bound action, and which one carries the gaze
-		# depends on the action map -- try the plausible names rather than guessing one.
-		var pose: XRPose = null
+	if _gaze_use_sensor and t is XRPositionalTracker:
 		for nm in ["default", "default_pose", "gaze", "aim", "grip"]:
-			var pp := (t as XRPositionalTracker).get_pose(nm)
-			if pp != null and pp.has_tracking_data:
-				pose = pp
+			var pose := (t as XRPositionalTracker).get_pose(nm)
+			if pose != null and pose.has_tracking_data:
+				_gaze_node.global_position = _avatar_eye_origin() + _reflected_gaze_direction(pose.transform.basis) * GAZE_DIST
+				live = true
 				break
-		if pose != null and pose.has_tracking_data:
-			live = true
-			# Where the viewer is looking, reflected the same way the head is: the gaze
-			# direction is taken into the viewer's frame, yaw+roll inverted, then pushed back
-			# out through the character's facing frame.
-			var dir_v := _mir_ref_inv * (-pose.transform.basis.z)
-			var e := Basis.looking_at(dir_v, Vector3.UP).get_euler()
-			var m := Basis.from_euler(Vector3(e.x, -e.y, -e.z))
-			var dir_w := _mir_cf * (-m.z)
-			_gaze_node.global_position = cam.origin + dir_w.normalized() * GAZE_DIST
 	if not live:
-		# Eye contact: look the viewer in the eye.
-		_gaze_node.global_position = cam.origin
+		_gaze_node.global_position = _xr_cam.global_position
 	if live and not _gaze_logged:
 		_gaze_logged = true
-		print("[eyes] EYE GAZE live -- mirroring viewer gaze")
+		print("[eyes] live gaze input; avatar-relative target enabled")
 	_gaze_live = live
+	# The harness mirrors the head after release.gd's process. Apply the eye aim
+	# after that head write as well, using the current target rather than last frame.
+	var pd = _rel.get("p") if _rel != null else null
+	if pd is Dictionary:
+		pd["eye_look_cam"] = true
+	if _rel != null and _rel.has_method("_update_eyes"):
+		_rel.call("_update_eyes", 0.0)
 
 
 func _eyes_state() -> String:
@@ -1526,6 +1560,7 @@ func _setup_extras() -> void:
 	print("[extras] voice done")
 	_setup_blink()
 	_build_variant_label()
+	_setup_hand_controls()
 	print("[extras] ALL: mirror=", _mirror_state(), " hands=", _hands_state(),
 		" eyes=", _eyes_state(), " face=", _face_state(), " blink=", _blink_state())
 
@@ -1609,17 +1644,56 @@ func _setup_face() -> void:
 # exactly that, going live well after setup ran. So this is retried from _face_tick rather
 # than resolved once at boot.
 func _try_bind_face() -> void:
-	var t := XRServer.get_tracker(FACE_PATH)
-	if t == null or not (t is XRFaceTracker):
+	var candidate = XRServer.get_tracker(FACE_PATH)
+	if not (candidate is XRFaceTracker):
+		for tracker in XRServer.get_trackers(XRServer.TRACKER_FACE).values():
+			if tracker is XRFaceTracker:
+				candidate = tracker
+				break
+	if not (candidate is XRFaceTracker):
 		return
-	_face_tracker = t as XRFaceTracker
-	# Build the index -> ARKit-name map from the enum itself rather than hand-listing 70 rows.
-	for k in ClassDB.class_get_enum_constants("XRFaceTracker", "BlendShapeEntry"):
-		var nm := String(k)
-		if nm.begins_with("FACE_BLEND_SHAPE_") and nm != "FACE_BLEND_SHAPE_MAX":
-			_face_map.append([ClassDB.class_get_integer_constant("XRFaceTracker", nm),
-				_arkit_name_for(nm)])
-	print("[face] tracker FOUND; mapped ", _face_map.size(), " blend shapes")
+	_face_tracker = candidate as XRFaceTracker
+	_face_map.clear()
+	for info in _face_tracker.get_property_list():
+		if info.name == "has_tracking_data":
+			_face_validity_property = true
+	var constants := ClassDB.class_get_enum_constants("XRFaceTracker", "BlendShapeEntry")
+	var blendshapes = _rel.get("_bs_map")
+	for key in constants:
+		var nm := String(key)
+		if nm.begins_with("FT_") and nm != "FT_MAX":
+			var target := _arkit_name_for(nm.replace("FT_", "FACE_BLEND_SHAPE_"))
+			if blendshapes is Dictionary and blendshapes.has(target):
+				_face_map.append([target, [ClassDB.class_get_integer_constant("XRFaceTracker", nm)]])
+	var aliases := {
+		"eyeBlinkLeft": ["FT_EYE_CLOSED_LEFT"], "eyeBlinkRight": ["FT_EYE_CLOSED_RIGHT"],
+		"mouthClose": ["FT_MOUTH_CLOSED"],
+		"mouthFunnel": ["FT_LIP_FUNNEL_UPPER_LEFT", "FT_LIP_FUNNEL_UPPER_RIGHT", "FT_LIP_FUNNEL_LOWER_LEFT", "FT_LIP_FUNNEL_LOWER_RIGHT"],
+		"mouthPucker": ["FT_LIP_PUCKER_UPPER_LEFT", "FT_LIP_PUCKER_UPPER_RIGHT", "FT_LIP_PUCKER_LOWER_LEFT", "FT_LIP_PUCKER_LOWER_RIGHT"],
+		"browInnerUp": ["FT_BROW_INNER_UP_LEFT", "FT_BROW_INNER_UP_RIGHT"],
+		"cheekPuff": ["FT_CHEEK_PUFF_LEFT", "FT_CHEEK_PUFF_RIGHT"],
+		"mouthRollUpper": ["FT_LIP_SUCK_UPPER_LEFT", "FT_LIP_SUCK_UPPER_RIGHT"],
+		"mouthRollLower": ["FT_LIP_SUCK_LOWER_LEFT", "FT_LIP_SUCK_LOWER_RIGHT"],
+		"mouthShrugUpper": ["FT_MOUTH_RAISER_UPPER"], "mouthShrugLower": ["FT_MOUTH_RAISER_LOWER"],
+	}
+	for target in aliases:
+		if not (blendshapes is Dictionary) or not blendshapes.has(target):
+			continue
+		var indices: Array = []
+		for constant in aliases[target]:
+			if constant in constants:
+				indices.append(ClassDB.class_get_integer_constant("XRFaceTracker", constant))
+		if not indices.is_empty():
+			_face_map.append([target, indices])
+	print("[face] provider bound; mapped ", _face_map.size(), " actual ARKit shapes")
+
+
+func _face_has_data() -> bool:
+	if _face_tracker == null:
+		return false
+	if _face_validity_property:
+		return bool(_face_tracker.get("has_tracking_data"))
+	return not _face_tracker.blend_shapes.is_empty()
 
 
 func _face_setup_tail() -> void:
@@ -1638,7 +1712,7 @@ func _face_tick() -> void:
 		if _face_poll % 60 == 0:
 			_try_bind_face()
 		return
-	if not _face_tracker.has_tracking_data:
+	if _variant_face != "tracker" or not _face_has_data() or _face_map.is_empty():
 		return
 	if not _face_logged:
 		_face_logged = true
@@ -1647,13 +1721,16 @@ func _face_tick() -> void:
 		if _rel.has_method("_set_face_anim"):
 			_rel.call("_set_face_anim", false)
 	for e in _face_map:
-		_rel.call("_set_blendshape", e[1], _face_tracker.get_blend_shape(e[0]))
+		var value := 0.0
+		for idx in e[1]:
+			value += _face_tracker.get_blend_shape(idx)
+		_rel.call("_set_blendshape", e[0], value / float(e[1].size()))
 
 
 func _face_state() -> String:
 	if _face_tracker == null:
 		return "n/a"
-	return "live" if _face_logged else "waiting"
+	return "data" if _face_has_data() and not _face_map.is_empty() else "waiting"
 
 
 # ------------------------------------------------------------------- voice -> mouth
@@ -1701,7 +1778,11 @@ var _dt_last := 0.016
 
 
 func _setup_voice() -> void:
-	if not VOICE_DRIVEN_MOUTH or _rel == null:
+	if not VOICE_DRIVEN_MOUTH or _rel == null or not _microphone_allowed():
+		return
+	if _mic_player != null:
+		if not _mic_player.playing:
+			_mic_player.play()
 		return
 	if not _rel.has_method("_set_blendshape"):
 		print("[voice] release has no _set_blendshape -- disabled")
@@ -1752,9 +1833,7 @@ func _voice_tick(dt: float) -> void:
 			print("[voice] LIVE -- mouth following the microphone")
 	else:
 		_voice_level = lerpf(_voice_level, 0.0, clampf(dt * VOICE_RELEASE, 0.0, 1.0))
-	# The face tracker, if it ever binds, is the better signal -- don't fight it.
-	if _face_tracker != null and _face_tracker.has_tracking_data:
-		return
+	# Explicit voice mode remains voice even when an optional face provider exists.
 	# Zero-crossing rate is a cheap brightness proxy -- no FFT needed, and it costs nothing
 	# next to the RMS pass we already do.
 	var open_amt: float = _voice_level
@@ -1812,7 +1891,7 @@ func _blink_tick(dt: float) -> void:
 	if _rel == null or not _rel.has_method("_set_blendshape"):
 		return
 	# Source 1 wins outright -- a real blend shape beats an inference.
-	if _face_tracker != null and _face_tracker.has_tracking_data:
+	if _variant_face == "tracker" and _face_has_data():
 		_blink_src = "face"
 		return
 	var any := false
@@ -1929,7 +2008,7 @@ const VARIANTS := [
 	},
 ]
 
-var _variant := 3 # Aura: eye contact + microphone; no controller needed at launch
+var _variant := 1 if OS.has_feature("pico") else 3 # Voice is usable without a controller on either runtime.
 var _variant_label: Label3D
 
 
@@ -1939,8 +2018,10 @@ func _build_variant_label() -> void:
 	_variant_label = Label3D.new()
 	_variant_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	_variant_label.no_depth_test = true
-	_variant_label.font_size = 64
-	_variant_label.outline_size = 18
+	_variant_label.font_size = 36
+	_variant_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_variant_label.width = 650.0
+	_variant_label.outline_size = 6
 	_variant_label.modulate = Color(1, 1, 1)
 	_variant_label.outline_modulate = Color(0, 0, 0, 0.9)
 	_variant_label.pixel_size = 0.0012
@@ -1961,6 +2042,7 @@ func _cycle_variant() -> void:
 
 func _apply_variant() -> void:
 	var v: Dictionary = VARIANTS[_variant]
+	_gaze_use_sensor = _variant != 3
 	_mirror_on = bool(v["mirror"])
 	if not _mirror_on and _mir_skel != null and _mir_head >= 0 and is_instance_valid(_mir_skel):
 		_mir_skel.set_bone_pose_rotation(_mir_head,
@@ -1970,10 +2052,11 @@ func _apply_variant() -> void:
 	if _rel != null and _rel.has_method("_set_face_anim"):
 		_rel.call("_set_face_anim", bool(v["emote"]))
 	if _variant_label:
-		_variant_label.text = "%s  —  %s
+		_variant_label.text = "%s  â€”  %s
 %s
 
-(B on right controller = next)" % [
+Index pinch: mode | hold: menu
+Right middle pinch: voice" % [
 			v["id"], v["name"], v["desc"]]
 	print("[variant] ", v["id"], " ", v["name"], "  face=", v["face"],
 		" hands=", v["hands"], " mirror=", v["mirror"])
@@ -1985,3 +2068,68 @@ var _variant_hands := true
 
 func _variant_state() -> String:
 	return String(VARIANTS[_variant]["id"])
+
+
+func _microphone_allowed() -> bool:
+	return OS.get_name() != "Android" or "android.permission.RECORD_AUDIO" in OS.get_granted_permissions()
+
+
+func _refresh_microphone() -> void:
+	if not _microphone_allowed():
+		if _mic_player != null and _mic_player.playing:
+			_mic_player.stop()
+		return
+	if _mic_player == null or not _mic_player.playing:
+		_setup_voice()
+
+
+func _setup_hand_controls() -> void:
+	if _hand_controls != null or _xr_cam == null:
+		return
+	_hand_controls = load("res://scenes/hand_controls.gd").new()
+	_hand_controls.set("host", self)
+	_hand_controls.set("camera", _xr_cam)
+	_hand_controls.process_priority = 150
+	_hand_controls.connect("action_requested", _on_hand_action)
+	add_child(_hand_controls)
+	var xr := XRServer.find_interface("OpenXR")
+	if xr != null:
+		for sig in ["session_visible", "session_stopping"]:
+			if xr.has_signal(sig):
+				xr.connect(sig, Callable(_hand_controls, "set_input_active").bind(false))
+		if xr.has_signal("session_focussed"):
+			xr.connect("session_focussed", Callable(_hand_controls, "set_input_active").bind(true))
+		if xr.has_method("get_session_state"):
+			_hand_controls.call("set_input_active", int(xr.call("get_session_state")) == 5) # XR_SESSION_STATE_FOCUSED
+
+
+func _controls_status() -> String:
+	var mic := "permission needed" if not _microphone_allowed() else ("%.2f" % _voice_level)
+	return "Mode %s | Eyes: %s | Face: %s\nMicrophone: %s" % [_variant_state(), _eyes_state(), _face_state(), mic]
+
+
+func _on_hand_action(action: String) -> void:
+	match action:
+		"next_mode": _cycle_variant()
+		"previous_mode":
+			_variant = posmod(_variant - 1, VARIANTS.size())
+			_apply_variant()
+		"mode_a", "mode_b", "mode_c", "mode_d":
+			_variant = ["mode_a", "mode_b", "mode_c", "mode_d"].find(action)
+			_apply_variant()
+		"character": _try_switch()
+		"recenter":
+			_recentre_mirror()
+		"mirror": _toggle_mirror()
+		"eyes": _gaze_use_sensor = not _gaze_use_sensor
+		"quality":
+			_adaptive = false
+			_apply_quality((_quality_idx + 1) % QUALITY.size())
+		"lighting":
+			_toggle_rel("_set_color_cycle", "_color_cycle")
+		"body": _toggle_rel("_set_body_anim", "_body_anim_on")
+		"shadows": _toggle_shadows()
+		"info": _toggle_hud()
+		"microphone":
+			_request_runtime_permissions()
+			_refresh_microphone()
