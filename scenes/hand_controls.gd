@@ -163,16 +163,19 @@ func _label(text: String, at: Vector3, size: int = 32) -> Label3D:
 	label.pixel_size = 0.001
 	label.outline_size = 6
 	label.no_depth_test = true
+	label.render_priority = 3
 	label.position = at
 	_panel.add_child(label)
 	return label
 
 
-func _material(color: Color) -> StandardMaterial3D:
+func _material(color: Color, priority: int = 0) -> StandardMaterial3D:
 	var material := StandardMaterial3D.new()
 	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	material.albedo_color = color
 	material.no_depth_test = true
+	material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	material.render_priority = priority
 	material.cull_mode = BaseMaterial3D.CULL_DISABLED
 	return material
 
@@ -199,7 +202,7 @@ func _build_panel() -> void:
 		mesh.size = rect.size
 		plate.mesh = mesh
 		plate.position = Vector3(center.x, center.y, 0.003)
-		plate.material_override = _material(Color(0.08, 0.15, 0.25))
+		plate.material_override = _material(Color(0.08, 0.15, 0.25), 2)
 		_panel.add_child(plate)
 		_label(String(ACTIONS[i][1]), Vector3(center.x, center.y, 0.008), 22)
 		_buttons.append({"rect": rect, "mesh": plate})
@@ -209,7 +212,7 @@ func _build_panel() -> void:
 	dot.radius = 0.006
 	dot.height = 0.012
 	_reticle.mesh = dot
-	_reticle.material_override = _material(Color(0.1, 1.0, 0.75))
+	_reticle.material_override = _material(Color(0.1, 1.0, 0.75), 4)
 	_panel.add_child(_reticle)
 	_panel.visible = false
 

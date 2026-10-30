@@ -1729,7 +1729,7 @@ func _face_tick() -> void:
 
 func _face_state() -> String:
 	if _face_tracker == null:
-		return "n/a"
+		return "unavailable"
 	return "data" if _face_has_data() and not _face_map.is_empty() else "waiting"
 
 
@@ -2105,7 +2105,12 @@ func _setup_hand_controls() -> void:
 
 func _controls_status() -> String:
 	var mic := "permission needed" if not _microphone_allowed() else ("%.2f" % _voice_level)
-	return "Mode %s | Eyes: %s | Face: %s\nMicrophone: %s" % [_variant_state(), _eyes_state(), _face_state(), mic]
+	var hands := 0
+	for path in HAND_PATHS:
+		var tracker := XRServer.get_tracker(path) as XRHandTracker
+		if tracker != null and tracker.has_tracking_data:
+			hands += 1
+	return "Mode %s | Hands %s/2\nEye input: %s | Face: %s\nMicrophone: %s" % [_variant_state(), hands, _eyes_state(), _face_state(), mic]
 
 
 func _on_hand_action(action: String) -> void:
