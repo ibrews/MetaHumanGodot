@@ -15,6 +15,7 @@ compatibility/default_parent_skeleton_in_mesh_instance_3d=true
 [application]
 
 config/name="MH Aura LIVE"
+config/name.faceeye="MH Swan LIVE Face Eyes Test"
 config/description="MetaHuman exported from UE5 5.7 → Blender → Godot 4.6 with MatMADNESS HumanShaders.
 First fleet run; documenting gotchas in the KB technique doc."
 run/main_scene="res://scenes/vr.tscn"

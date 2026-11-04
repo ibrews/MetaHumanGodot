@@ -1,4 +1,5 @@
 #include "pico_eye.h"
+#include "pico_legacy.h"
 #include <godot_cpp/godot.hpp>
 #include <godot_cpp/classes/open_xr_extension_wrapper.hpp>
 #include <godot_cpp/classes/open_xrapi_extension.hpp>
@@ -29,6 +30,14 @@ class SwanTracking : public OpenXRExtensionWrapper {
     uint64_t retry_at = 0, face_at = 0, eye_at = 0;
     XrTime face_time = 0;
     bool face_fns = false, eye_fns = false;
+    SwanStartEye legacy_start = nullptr;
+    SwanSetMode legacy_set = nullptr;
+    SwanGetMode legacy_get = nullptr;
+    SwanGetLegacyEyes legacy_eyes = nullptr;
+    SwanGetLegacyFace legacy_face = nullptr;
+    bool legacy_started = false, legacy_mask_saved = false;
+    uint64_t legacy_old_mask = 0, legacy_face_at = 0, legacy_eye_at = 0;
+    XrTime legacy_face_time = 0, legacy_eye_time = 0;
     static uint64_t now() { return Time::get_singleton()->get_ticks_msec(); }
     template<class T> bool resolve(T &fn, const char *name) {
         fn = reinterpret_cast<T>(get_openxr_api()->get_instance_proc_addr(name));
@@ -38,6 +47,7 @@ class SwanTracking : public OpenXRExtensionWrapper {
     void try_create() {
         if (!focused || !session || now() < retry_at) return;
         retry_at = now() + 2000; // Late grants retry; never spin or recreate a live tracker.
+        state["granted_permissions"] = OS::get_singleton()->get_granted_permissions();
         if (pico && eye_fns && !eyes) {
             XrEyeTrackerCreateInfoPICO ci{SWAN_EYE_CREATE, nullptr};
             const XrResult r = create_eyes(session, &ci, &eyes);
@@ -70,6 +80,23 @@ class SwanTracking : public OpenXRExtensionWrapper {
                 }
             }
         }
+        if ((!eyes || !face) && !legacy_started && legacy_start && legacy_set && legacy_get) {
+            uint64_t current = 0;
+            XrResult r = legacy_get(session, &current);
+            state["legacy_get_mode_result"] = int(r);
+            if (r == XR_SUCCESS) {
+                if (!legacy_mask_saved) { legacy_old_mask = current; legacy_mask_saved = true; }
+                r = legacy_start(session);
+                state["legacy_start_result"] = int(r);
+                if (r == XR_SUCCESS) {
+                    // Preserve existing mode flags; request camera face, never lipsync flags.
+                    const uint64_t desired = (current & ~uint64_t(0x2100)) | uint64_t(4) | ((!face && legacy_face) ? uint64_t(8) : 0);
+                    r = legacy_set(session, desired);
+                    state["legacy_set_mode_result"] = int(r);
+                    legacy_started = r == XR_SUCCESS;
+                }
+            }
+        }
     }
 protected:
     static void _bind_methods() { ClassDB::bind_method(D_METHOD("get_snapshot"), &SwanTracking::get_snapshot); }
@@ -94,6 +121,19 @@ public:
             eye_fns = resolve(create_eyes, "xrCreateEyeTrackerPICO");
             eye_fns &= resolve(destroy_eyes, "xrDestroyEyeTrackerPICO");
             eye_fns &= resolve(sample_eyes, "xrGetEyeDataPICO");
+        }
+        auto instance_props = reinterpret_cast<PFN_xrGetInstanceProperties>(get_openxr_api()->get_instance_proc_addr("xrGetInstanceProperties"));
+        XrInstanceProperties props{XR_TYPE_INSTANCE_PROPERTIES};
+        if (instance_props && instance_props((XrInstance)get_openxr_api()->get_instance(), &props) == XR_SUCCESS) {
+            String runtime(props.runtimeName);
+            state["runtime"] = runtime;
+            if (ext && runtime.to_lower().contains("pico")) {
+                resolve(legacy_start, "xrStartEyeTrackingPICO");
+                resolve(legacy_set, "xrSetTrackingModePICO");
+                resolve(legacy_get, "xrGetTrackingModePICO");
+                resolve(legacy_eyes, "xrGetEyeTrackingDataPICO");
+                resolve(legacy_face, "xrGetFaceTrackingDataPICO");
+            }
         }
         UtilityFunctions::print("[swan-native] extensions=", state);
     }
@@ -120,16 +160,23 @@ public:
         std::lock_guard<std::mutex> guard(mutex);
         if (face && destroy_face) destroy_face(face);
         if (eyes && destroy_eyes) destroy_eyes(eyes);
+        if (legacy_mask_saved && legacy_set && session) legacy_set(session, legacy_old_mask);
+        legacy_started = legacy_mask_saved = false;
+        legacy_face_at = legacy_eye_at = 0; legacy_face_time = legacy_eye_time = 0;
         face = XR_NULL_HANDLE; eyes = XR_NULL_HANDLE; session = XR_NULL_HANDLE; focused = false;
         face_at = eye_at = 0; face_time = 0;
     }
     void _on_instance_destroyed() override {
         std::lock_guard<std::mutex> guard(mutex);
         bd = pico = ext = face_fns = eye_fns = false; state.clear();
+        legacy_start = nullptr; legacy_set = nullptr; legacy_get = nullptr;
+        legacy_eyes = nullptr; legacy_face = nullptr;
     }
     void _on_process() override {
         std::lock_guard<std::mutex> guard(mutex);
         state["face_upper_valid"] = false; state["face_lower_valid"] = false; state["eye_valid"] = false;
+        state["legacy_face_valid"] = false; state["legacy_eye_valid"] = false;
+        state["legacy_gaze_valid"] = false;
         if (!focused || !session) return;
         try_create();
         const XrTime predicted = get_openxr_api()->get_predicted_display_time();
@@ -163,6 +210,55 @@ public:
                 eye_at = now(); state["openness_left"] = l; state["openness_right"] = rr;
             }
         }
+        if (legacy_started && predicted > 0) {
+            if (!face && legacy_face) {
+                SwanLegacyFace data{};
+                const XrResult r = legacy_face(session, predicted, 0, &data);
+                state["legacy_face_sample_result"] = int(r);
+                state["legacy_face_time_raw"] = int64_t(data.time);
+                PackedFloat32Array raw, validity; bool finite = true;
+                for (float w : data.weights) { raw.append(w); finite &= std::isfinite(w); }
+                for (float v : data.videoValid) validity.append(v);
+                state["legacy_face_weights"] = raw; state["legacy_video_valid"] = validity;
+                // The reference implementation observed slot 0 stuck at 1. Require
+                // slot 1 (camera input) before accepting any legacy face channels.
+                bool valid = r == XR_SUCCESS && finite && data.time > 0 && data.time >= legacy_face_time && data.videoValid[1] == 1.0f;
+                if (valid && data.time != legacy_face_time) { legacy_face_at = now(); legacy_face_time = data.time; }
+                state["legacy_face_valid"] = valid;
+                state["legacy_upper_valid"] = valid && data.videoValid[0] == 1.0f;
+                state["legacy_lower_valid"] = valid && data.videoValid[1] == 1.0f;
+            }
+            if (!eyes && legacy_eyes) {
+                SwanLegacyEyes data{};
+                const XrResult r = legacy_eyes(session, predicted, &data);
+                state["legacy_eye_sample_result"] = int(r);
+                state["legacy_eye_time_raw"] = int64_t(data.time);
+                state["legacy_left_flags"] = data.leftStatus; state["legacy_right_flags"] = data.rightStatus;
+                PackedFloat32Array raw;
+                for (float v : data.leftVector) raw.append(v);
+                for (float v : data.rightVector) raw.append(v);
+                for (float v : data.combinedVector) raw.append(v);
+                state["legacy_gaze_vectors"] = raw;
+                const float l = data.leftOpenness, rr = data.rightOpenness;
+                auto direction_valid = [](const float *v) {
+                    float length = v[0]*v[0] + v[1]*v[1] + v[2]*v[2];
+                    return std::isfinite(length) && length > 0.25f && length < 2.25f && v[2] < -0.1f;
+                };
+                // PXR's primary SDK documents EyeGazeVectorValid = 1 << 8.
+                // Existing TestEyeSwan recordings confirm these per-eye vectors face -Z.
+                bool gaze_valid = r == XR_SUCCESS && data.time > 0 && data.time >= legacy_eye_time
+                    && (data.leftStatus & 256) && (data.rightStatus & 256)
+                    && direction_valid(data.leftVector) && direction_valid(data.rightVector);
+                // PXR eye pose status bit 2 is openness validity. A failed query cannot manufacture a blink.
+                bool valid = r == XR_SUCCESS && data.time > 0 && data.time >= legacy_eye_time
+                    && (data.leftStatus & 4) && (data.rightStatus & 4)
+                    && std::isfinite(l) && std::isfinite(rr) && l >= 0 && l <= 1 && rr >= 0 && rr <= 1;
+                if ((valid || gaze_valid) && data.time != legacy_eye_time) { legacy_eye_at = now(); legacy_eye_time = data.time; }
+                state["legacy_eye_valid"] = valid;
+                state["legacy_gaze_valid"] = gaze_valid;
+                state["legacy_openness_left"] = l; state["legacy_openness_right"] = rr;
+            }
+        }
     }
     Dictionary get_snapshot() {
         std::lock_guard<std::mutex> guard(mutex);
@@ -171,7 +267,9 @@ public:
         out["face_age_ms"] = face_at ? int64_t(now() - face_at) : int64_t(-1);
         out["eye_age_ms"] = eye_at ? int64_t(now() - eye_at) : int64_t(-1);
         out["eye_age_kind"] = "successful_query; API has no hardware timestamp";
-        out["granted_permissions"] = OS::get_singleton()->get_granted_permissions();
+        out["legacy_started"] = legacy_started;
+        out["legacy_face_age_ms"] = legacy_face_at ? int64_t(now() - legacy_face_at) : int64_t(-1);
+        out["legacy_eye_age_ms"] = legacy_eye_at ? int64_t(now() - legacy_eye_at) : int64_t(-1);
         return out;
     }
 };

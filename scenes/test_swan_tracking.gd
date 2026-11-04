@@ -68,8 +68,24 @@ func run() -> void:
 	var blink: Dictionary = Frame.sensor_blinks(f, mapped)
 	check(blink.left == 1.0 and blink.right == 0.0 and blink.source == "PICO openness", "per-eye openness inverted, sensor wins over BD")
 	f.eye_valid = false
-	check(Frame.sensor_blinks(f, mapped).source == "BD camera", "BD blink fallback")
+	check(Frame.sensor_blinks(f, mapped).source == "face camera", "BD blink fallback")
 	check(Frame.sensor_blinks(f, {}).is_empty(), "tracking dropout is never a blink")
+	var legacy := {"focused": true, "legacy_face_valid": true, "legacy_upper_valid": true, "legacy_lower_valid": true, "legacy_face_age_ms": 0, "legacy_face_weights": PackedFloat32Array()}
+	legacy.legacy_face_weights.resize(72)
+	for i in 52:
+		legacy.legacy_face_weights.fill(0.0)
+		legacy.legacy_face_weights[i] = 0.6
+		check(is_equal_approx(Frame.legacy_shapes(legacy).get(Frame.PXR_NAMES[i], -1), 0.6), "PXR impulse %s -> %s" % [i, Frame.PXR_NAMES[i]])
+	legacy.legacy_face_weights.fill(0.0)
+	legacy.legacy_face_weights[7] = 0.9
+	legacy.legacy_face_weights[50] = 0.3
+	check(is_equal_approx(Frame.legacy_shapes(legacy).jawOpen, 0.9) and is_equal_approx(Frame.legacy_shapes(legacy).mouthLowerDownLeft, 0.3), "legacy PXR and BD orders cannot be interchanged")
+	legacy.legacy_face_valid = false
+	check(Frame.legacy_shapes(legacy).is_empty(), "legacy camera validity required")
+	legacy.merge({"legacy_eye_age_ms": 0, "legacy_gaze_valid": true, "legacy_gaze_vectors": PackedFloat32Array([0.2, 0, -0.98, -0.1, 0, -0.99, 0, 0, -1])})
+	check(Frame.legacy_gaze(legacy).size() == 2, "valid head-relative per-eye directions accepted")
+	legacy.legacy_eye_age_ms = 251
+	check(Frame.legacy_gaze(legacy).is_empty(), "stale per-eye direction rejected")
 	var h = load("res://scenes/vr.gd").new()
 	var target := FaceTarget.new()
 	h._rel = target

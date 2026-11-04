@@ -1493,6 +1493,11 @@ func _reflected_gaze_direction(pose_basis: Basis) -> Vector3:
 	# Eye pose is in tracking space. Remove the CURRENT head rotation so head
 	# movement is not mistaken for eye movement, then mirror in avatar space.
 	var local_dir := camera_basis.inverse() * (origin_basis * (-pose_basis.z))
+	return _reflected_head_gaze(local_dir)
+
+
+func _reflected_head_gaze(local_dir: Vector3) -> Vector3:
+	var camera_basis := _xr_cam.global_basis if _xr_cam != null else Basis.IDENTITY
 	var eye_angles := Basis.looking_at(local_dir, Vector3.UP).get_euler()
 	var mirrored_eye := Basis.from_euler(Vector3(eye_angles.x, -eye_angles.y, -eye_angles.z))
 	var mirrored_head := Basis.IDENTITY
@@ -1519,16 +1524,25 @@ func _eyes_tick() -> void:
 		return
 	var t := XRServer.get_tracker(GAZE_PATH)
 	var live := false
-	if _gaze_use_sensor and _tracking_focused() and t is XRPositionalTracker:
+	var per_eye: Array = TrackingFrame.legacy_gaze(_native_frame) if _gaze_use_sensor else []
+	if not per_eye.is_empty() and _tracking_focused():
+		_gaze_raw = ((per_eye[0] as Vector3) + (per_eye[1] as Vector3)).normalized()
+		_gaze_sample_at = Time.get_ticks_msec()
+		_gaze_node.global_position = _avatar_eye_origin() + _reflected_head_gaze(_gaze_raw) * GAZE_DIST
+		_gaze_source = "PICO per-eye"
+		live = true
+	elif _gaze_use_sensor and _tracking_focused() and t is XRPositionalTracker:
 		for nm in ["default", "default_pose", "gaze", "aim", "grip"]:
 			var pose := (t as XRPositionalTracker).get_pose(nm)
 			if pose != null and pose.has_tracking_data:
 				_gaze_raw = -pose.transform.basis.z
 				_gaze_sample_at = Time.get_ticks_msec()
+				_gaze_source = "EXT combined"
 				_gaze_node.global_position = _avatar_eye_origin() + _reflected_gaze_direction(pose.transform.basis) * GAZE_DIST
 				live = true
 				break
 	if not live:
+		_gaze_source = "eye contact (not sensor)"
 		_gaze_node.global_position = _xr_cam.global_position
 	if live and not _gaze_logged:
 		_gaze_logged = true
@@ -1542,6 +1556,12 @@ func _eyes_tick() -> void:
 		pd["eye_alive"] = false # No procedural darts or blinks may overwrite sensor channels.
 	if _rel != null and _rel.has_method("_update_eyes"):
 		_rel.call("_update_eyes", 0.0)
+		if live and not per_eye.is_empty():
+			for i in 2:
+				var bone: int = _rel.get("_eye_bone_l") if i == 0 else _rel.get("_eye_bone_r")
+				if bone < 0: continue
+				var origin: Vector3 = _rel.call("_eye_world_pos", bone)
+				_rel.call("_aim_eye", bone, origin + _reflected_head_gaze(per_eye[i]) * GAZE_DIST)
 
 
 func _eyes_state() -> String:
@@ -1827,6 +1847,14 @@ func _voice_tick(dt: float) -> void:
 	var frames := _mic_capture.get_frames_available()
 	if frames > 0:
 		var buf := _mic_capture.get_buffer(frames)
+		_voice_process_pcm(buf, dt)
+	else:
+		_voice_level = lerpf(_voice_level, 0.0, clampf(dt * VOICE_RELEASE, 0.0, 1.0))
+	_voice_apply_shapes()
+
+
+func _voice_process_pcm(buf: PackedVector2Array, dt: float) -> void:
+	if not buf.is_empty():
 		_mic_sample_at = Time.get_ticks_msec()
 		_mic_frames += buf.size()
 		var sum := 0.0
@@ -1851,8 +1879,9 @@ func _voice_tick(dt: float) -> void:
 		if not _voice_logged and _voice_level > 0.15:
 			_voice_logged = true
 			print("[voice] LIVE -- mouth following the microphone")
-	else:
-		_voice_level = lerpf(_voice_level, 0.0, clampf(dt * VOICE_RELEASE, 0.0, 1.0))
+
+
+func _voice_apply_shapes() -> void:
 	# Explicit voice mode remains voice even when an optional face provider exists.
 	# Zero-crossing rate is a cheap brightness proxy -- no FFT needed, and it costs nothing
 	# next to the RMS pass we already do.
@@ -2158,7 +2187,9 @@ var _tracking_label: Label3D
 var _status_clock := 0.0
 var _log_clock := 0.0
 var _gaze_raw := Vector3.ZERO
+var _gaze_source := "unavailable"
 var _gaze_sample_at := -1
+var _was_focused := false
 
 func _tracking_focused() -> bool:
 	if OS.get_name() != "Android":
@@ -2167,9 +2198,13 @@ func _tracking_focused() -> bool:
 	return xr != null and xr.is_initialized() and int(xr.get_session_state()) == 5
 
 func _read_swan_frame() -> void:
+	var focused := _tracking_focused()
+	if _was_focused and not focused and _variant_face != "emote":
+		_clear_live_shapes()
+	_was_focused = focused
 	if Engine.has_singleton("SwanTracking"):
 		_native_frame = Engine.get_singleton("SwanTracking").get_snapshot()
-	_bd_shapes = TrackingFrame.bd_shapes(_native_frame)
+	_bd_shapes = TrackingFrame.face_shapes(_native_frame)
 	# Clear every channel which lost validity, including brow/smile held in the previous frame.
 	if _rel != null and _variant_face != "emote":
 		for shape in _last_bd_shapes:
@@ -2193,20 +2228,21 @@ func _setup_tracking_status() -> void:
 	if _tracking_label != null:
 		return
 	_tracking_label = Label3D.new()
-	_tracking_label.font_size = 24
-	_tracking_label.pixel_size = 0.0008
+	_tracking_label.font_size = 32
+	_tracking_label.pixel_size = 0.001
 	_tracking_label.outline_size = 5
 	_tracking_label.no_depth_test = true
 	_tracking_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	_tracking_label.modulate = Color(0.65, 1.0, 0.85)
 	add_child(_tracking_label)
 	var head := _avatar_eye_origin()
-	_tracking_label.global_position = head + Vector3(0.72, -0.25, 0)
+	_tracking_label.global_position = head + _mir_cf.x * 0.85 + Vector3(0, -0.25, 0)
 
 func _permission_state(permission: String) -> String:
 	if OS.get_name() != "Android":
 		return "desktop"
-	return "granted" if permission in OS.get_granted_permissions() else "not reported"
+	var granted = _native_frame.get("granted_permissions", [])
+	return "granted" if permission in granted else "not reported"
 
 func _tracking_status_tick(dt: float) -> void:
 	if _rel == null:
@@ -2214,12 +2250,16 @@ func _tracking_status_tick(dt: float) -> void:
 	var now := Time.get_ticks_msec()
 	var gaze_age: int = now - _gaze_sample_at if _gaze_sample_at >= 0 else -1
 	var mic_age: int = now - _mic_sample_at if _mic_sample_at >= 0 else -1
-	var mouth := "BD CAMERA" if _variant_face == "tracker" and _bd_shapes.has("jawOpen") else ("MIC estimate" if _mouth_uses_voice() else _variant_face)
+	var camera_source := "BD CAMERA" if TrackingFrame.bd_shapes(_native_frame).has("jawOpen") else "PICO legacy CAMERA"
+	var mouth: String = camera_source if _variant_face == "tracker" and _bd_shapes.has("jawOpen") else ("MIC estimate" if _mouth_uses_voice() else _variant_face)
 	var values = _rel.get("_bs_values")
 	var jaw: float = float(values.get("jawOpen", 0.0)) if values is Dictionary else 0.0
 	var row := _native_frame.duplicate(true)
 	row.merge({"gaze_live": _gaze_live, "gaze_direction": [_gaze_raw.x, _gaze_raw.y, _gaze_raw.z], "gaze_age_ms": gaze_age, "gaze_age_kind": "active Godot pose query; no hardware timestamp", "blink_source": _blink_src, "blink_left": _blink[0], "blink_right": _blink[1], "mouth_source": mouth, "jaw": jaw, "mic_level": _voice_level, "mic_frames": _mic_frames, "mic_age_ms": mic_age, "mode": _variant_state(), "driver_enabled": bool(_rel.get("p").get("eye_look_cam", false))}, true)
-	if not _record_started and _tracking_focused() and (_gaze_live or _mic_frames > 0 or not _bd_shapes.is_empty()):
+	row["gaze_source"] = _gaze_source
+	row["gaze_tracker_created"] = XRServer.get_tracker(GAZE_PATH) != null
+	row["mic_capture_created"] = _mic_capture != null
+	if not _record_started and _tracking_focused():
 		_raw_recorder.start(now)
 		_record_started = true
 	_raw_recorder.capture(row, now)
@@ -2229,13 +2269,14 @@ func _tracking_status_tick(dt: float) -> void:
 		_log_clock = 0.0
 		var log_row := row.duplicate()
 		log_row.erase("face_weights") # Raw 52 weights go only to the local recording.
+		log_row.erase("legacy_face_weights")
 		print("[swan-live] ", JSON.stringify(log_row))
 	if _status_clock < 0.25 or _tracking_label == null:
 		return
 	_status_clock = 0.0
 	var n := _native_frame
-	_tracking_label.text = "SWAN FACE / EYES TEST  |  %s\nEXT gaze %s | pose %s | age %sms\nGaze %.2f %.2f %.2f | driver %s\nPICO lids ext %s | tracker %s | age %sms\nBlink %s  L %.2f R %.2f | result %s\nBD face ext %s | tracker %s | age %sms\nFace modes %s | create %s | sample %s\nFace valid upper %s / lower %s | jaw %.2f\nMouth: %s | mic age %sms\nPermission ETFR %s | face %s | mic %s\n60s RAW: %s | %s samples | dropped %s" % [
-		_variant_state(), n.get("ext_gaze_extension", "?"), _gaze_live, gaze_age,
+	_tracking_label.text = "SWAN FACE / EYES TEST  |  %s\nEXT gaze %s | tracker %s | live %s | age %sms\nGaze %.2f %.2f %.2f | driver %s\nPICO lids ext %s | tracker %s | age %sms\nBlink %s  L %.2f R %.2f | result %s\nBD face ext %s | tracker %s | age %sms\nFace modes %s | create %s | sample %s\nFace valid upper %s / lower %s | jaw %.2f\nMouth: %s | mic age %sms\nPermission ETFR %s | face %s | mic %s\n60s RAW: %s | %s samples | dropped %s" % [
+		_variant_state(), n.get("ext_gaze_extension", "?"), row.gaze_tracker_created, _gaze_live, gaze_age,
 		_gaze_raw.x, _gaze_raw.y, _gaze_raw.z, row.driver_enabled,
 		n.get("pico_eye_extension", "?"), n.get("eye_created", false), n.get("eye_age_ms", -1),
 		_blink_src, _blink[0], _blink[1], n.get("eye_sample_result", n.get("eye_create_result", "not called")),
@@ -2243,7 +2284,10 @@ func _tracking_status_tick(dt: float) -> void:
 		n.get("face_modes", []), n.get("face_create_result", "not called"), n.get("face_sample_result", "not called"),
 		n.get("face_upper_valid", false), n.get("face_lower_valid", false), jaw, mouth, mic_age,
 		_permission_state("com.pico.xrpermission.ETFR"), _permission_state("com.picovr.permission.FACE_TRACKING"), _permission_state("android.permission.RECORD_AUDIO"),
-		("RECORDING" if _raw_recorder.active else ("saved locally" if _record_started else "waiting")) if _raw_recorder.error.is_empty() else _raw_recorder.error, _raw_recorder.samples, _raw_recorder.dropped]
+		("RECORDING" if _raw_recorder.active else ("saved locally" if _raw_recorder.completed else ("saving" if _record_started else "waiting"))) if _raw_recorder.error.is_empty() else _raw_recorder.error, _raw_recorder.samples, _raw_recorder.dropped]
+	_tracking_label.text += "\nLegacy API eye %s / face %s | started %s\nLegacy face age %s | eye age %s | results %s / %s" % [n.get("xrGetEyeTrackingDataPICO", false), n.get("xrGetFaceTrackingDataPICO", false), n.get("legacy_started", false), n.get("legacy_face_age_ms", -1), n.get("legacy_eye_age_ms", -1), n.get("legacy_face_sample_result", n.get("legacy_set_mode_result", "not called")), n.get("legacy_eye_sample_result", n.get("legacy_start_result", "not called"))]
+	_tracking_label.text += "\nGaze source: " + _gaze_source
+	_tracking_label.text += "\nMic capture %s | frames %s | eye permission %s" % [row.mic_capture_created, _mic_frames, _permission_state("com.picovr.permission.EYE_TRACKING")]
 
 func _exit_tree() -> void:
 	_raw_recorder.finish()

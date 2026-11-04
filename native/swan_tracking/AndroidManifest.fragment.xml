@@ -1,0 +1,3 @@
+<!-- Merge inside the Android template's application node. Required by older
+     PICO advanced eye APIs; does not request a network permission. -->
+<meta-data android:name="pvr.app.et_tob_advance" android:value="true" />

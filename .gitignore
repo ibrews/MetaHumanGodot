@@ -64,5 +64,6 @@ character.glb
 /tracking/bin/
 /native/swan_tracking/*.os
 /native/swan_tracking/*.obj
+/native/swan_tracking/*.obj.import
 /native/swan_tracking/.sconsign*
 

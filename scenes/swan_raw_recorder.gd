@@ -15,13 +15,18 @@ var _queue: Array = []
 var _stop := false
 var _start_ms := 0
 var _next_ms := 0
+var completed := false
 
 func start(at_ms: int) -> void:
+	# A second request cannot stall rendering while a previous writer flushes.
+	if _thread != null and _thread.is_alive():
+		return
 	finish()
 	path = "user://swan-tracking-%s-%s.jsonl" % [Time.get_datetime_string_from_system().replace(":", "-"), at_ms]
 	error = ""
 	dropped = 0
 	samples = 0
+	completed = false
 	_stop = false
 	_start_ms = at_ms
 	_next_ms = at_ms
@@ -44,7 +49,7 @@ func capture(frame: Dictionary, at_ms: int) -> void:
 		return
 	if at_ms < _next_ms:
 		return
-	_next_ms = at_ms + 33 # At most 30 Hz; bounded cost independent of display refresh.
+	_next_ms = at_ms + 34 # At most 30 Hz; bounded cost independent of display refresh.
 	var row := frame.duplicate(true)
 	row["elapsed_ms"] = at_ms - _start_ms
 	_mutex.lock()
@@ -79,6 +84,9 @@ func _write_loop() -> void:
 			break
 	file.flush()
 	file.close()
+	_mutex.lock()
+	completed = true
+	_mutex.unlock()
 
 func finish() -> void:
 	active = false
