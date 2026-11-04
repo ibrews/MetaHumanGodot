@@ -74,18 +74,15 @@ openxr/reference_space=2
 ; controllers" gate) — the goal is controller-free launch, not hand interaction per se.
 openxr/extensions/hand_tracking=true
 openxr/extensions/eye_gaze_interaction=true
-; ---- FACE TRACKING ----------------------------------------------------------------
-; /user/face_tracker NEVER registers unless the extension is switched on here. This is
-; independent of permissions: I chased granted=true for hours while the extension itself was
-; off, so the tracker could not have existed either way.
-; PICO implements the HTC facial-tracking extension -- the giveaway is XR_EYE_EXPRESSION_LEFT_BLINK_HTC
-; in PICO's own bundled openxr.h (SDK 3.4.0). That is also where BLINK comes from, so this one
-; setting is what unlocks real blinks as well as mouth shapes.
+
+; Optional native PICO/BD provider lives in tracking/swan_tracking.gdextension.
+; Header declarations do NOT prove runtime support. Probe at runtime instead.
 openxr/extensions/htc/face_tracking=false
-openxr/extensions/htc/face_tracking.pico=true
 openxr/extensions/androidxr/face_tracking=false
 openxr/extensions/androidxr/face_tracking.aura=true
-openxr/extensions/androidxr/eye_tracking=true
+openxr/extensions/androidxr/eye_tracking=false
+openxr/extensions/androidxr/eye_tracking.aura=true
+openxr/extensions/meta/foveation_eye_tracked=false
 ; Let the runtime raise its own permission prompts rather than depending on adb pm grant.
 openxr/extensions/automatically_request_runtime_permissions=true
 ; Application SpaceWarp (Meta) — render at half rate, runtime reprojects to full Hz.

@@ -1,0 +1,199 @@
+#include "pico_eye.h"
+#include <godot_cpp/godot.hpp>
+#include <godot_cpp/classes/open_xr_extension_wrapper.hpp>
+#include <godot_cpp/classes/open_xrapi_extension.hpp>
+#include <godot_cpp/classes/engine.hpp>
+#include <godot_cpp/classes/os.hpp>
+#include <godot_cpp/classes/time.hpp>
+#include <godot_cpp/variant/utility_functions.hpp>
+#include <cmath>
+#include <mutex>
+#include <vector>
+using namespace godot;
+
+class SwanTracking : public OpenXRExtensionWrapper {
+    GDCLASS(SwanTracking, OpenXRExtensionWrapper)
+    std::mutex mutex;
+    bool bd = false, pico = false, ext = false, focused = false;
+    XrSession session = XR_NULL_HANDLE;
+    XrFaceTrackerBD face = XR_NULL_HANDLE;
+    XrEyeTrackerPICO eyes = XR_NULL_HANDLE;
+    PFN_xrEnumerateFacialSimulationModesBD enumerate_modes = nullptr;
+    PFN_xrCreateFaceTrackerBD create_face = nullptr;
+    PFN_xrDestroyFaceTrackerBD destroy_face = nullptr;
+    PFN_xrGetFacialSimulationDataBD sample_face = nullptr;
+    PFN_xrCreateEyeTrackerPICO create_eyes = nullptr;
+    PFN_xrDestroyEyeTrackerPICO destroy_eyes = nullptr;
+    PFN_xrGetEyeDataPICO sample_eyes = nullptr;
+    Dictionary state;
+    uint64_t retry_at = 0, face_at = 0, eye_at = 0;
+    XrTime face_time = 0;
+    bool face_fns = false, eye_fns = false;
+    static uint64_t now() { return Time::get_singleton()->get_ticks_msec(); }
+    template<class T> bool resolve(T &fn, const char *name) {
+        fn = reinterpret_cast<T>(get_openxr_api()->get_instance_proc_addr(name));
+        state[String(name)] = fn != nullptr;
+        return fn != nullptr;
+    }
+    void try_create() {
+        if (!focused || !session || now() < retry_at) return;
+        retry_at = now() + 2000; // Late grants retry; never spin or recreate a live tracker.
+        if (pico && eye_fns && !eyes) {
+            XrEyeTrackerCreateInfoPICO ci{SWAN_EYE_CREATE, nullptr};
+            const XrResult r = create_eyes(session, &ci, &eyes);
+            state["eye_create_result"] = int(r);
+            if (r != XR_SUCCESS) eyes = XR_NULL_HANDLE;
+        }
+        if (bd && face_fns && !face) {
+            uint32_t count = 0;
+            XrResult r = enumerate_modes(session, 0, &count, nullptr);
+            state["face_modes_result"] = int(r);
+            if (r == XR_SUCCESS && count > 0 && count < 64) {
+                std::vector<XrFacialSimulationModeBD> modes(count);
+                r = enumerate_modes(session, count, &count, modes.data());
+                state["face_modes_result"] = int(r);
+                Array available; bool camera_mode = false;
+                if (r == XR_SUCCESS && count <= modes.size()) {
+                    for (uint32_t i = 0; i < count; ++i) {
+                        available.append(int(modes[i]));
+                        camera_mode |= modes[i] == XR_FACIAL_SIMULATION_MODE_DEFAULT_BD;
+                    }
+                }
+                state["face_modes"] = available;
+                state["face_camera_mode_supported"] = camera_mode;
+                // Never label audio/hybrid simulation as real camera face data.
+                if (camera_mode) {
+                    XrFaceTrackerCreateInfoBD ci{XR_TYPE_FACE_TRACKER_CREATE_INFO_BD, nullptr, XR_FACIAL_SIMULATION_MODE_DEFAULT_BD};
+                    r = create_face(session, &ci, &face);
+                    state["face_create_result"] = int(r);
+                    if (r != XR_SUCCESS) face = XR_NULL_HANDLE;
+                }
+            }
+        }
+    }
+protected:
+    static void _bind_methods() { ClassDB::bind_method(D_METHOD("get_snapshot"), &SwanTracking::get_snapshot); }
+public:
+    Dictionary _get_requested_extensions(uint64_t) override {
+        Dictionary d;
+        d["XR_BD_facial_simulation"] = uint64_t(&bd);
+        d["XR_PICO_eye_tracker"] = uint64_t(&pico);
+        d["XR_EXT_eye_gaze_interaction"] = uint64_t(&ext);
+        return d;
+    }
+    void _on_instance_created(uint64_t) override {
+        std::lock_guard<std::mutex> guard(mutex);
+        state["bd_extension"] = bd; state["pico_eye_extension"] = pico; state["ext_gaze_extension"] = ext;
+        if (bd) {
+            face_fns = resolve(enumerate_modes, "xrEnumerateFacialSimulationModesBD");
+            face_fns &= resolve(create_face, "xrCreateFaceTrackerBD");
+            face_fns &= resolve(destroy_face, "xrDestroyFaceTrackerBD");
+            face_fns &= resolve(sample_face, "xrGetFacialSimulationDataBD");
+        }
+        if (pico) {
+            eye_fns = resolve(create_eyes, "xrCreateEyeTrackerPICO");
+            eye_fns &= resolve(destroy_eyes, "xrDestroyEyeTrackerPICO");
+            eye_fns &= resolve(sample_eyes, "xrGetEyeDataPICO");
+        }
+        UtilityFunctions::print("[swan-native] extensions=", state);
+    }
+    void _on_session_created(uint64_t p_session) override {
+        std::lock_guard<std::mutex> guard(mutex); session = (XrSession)p_session; retry_at = 0;
+        // System ID is only guaranteed after system selection, not at instance-created.
+        // Query exactly this extension's property, no unrelated foveation chain.
+        auto props = reinterpret_cast<PFN_xrGetSystemProperties>(get_openxr_api()->get_instance_proc_addr("xrGetSystemProperties"));
+        if (bd && props) {
+            XrSystemFacialSimulationPropertiesBD f{XR_TYPE_SYSTEM_FACIAL_SIMULATION_PROPERTIES_BD};
+            XrSystemProperties p{XR_TYPE_SYSTEM_PROPERTIES, &f};
+            XrResult r = props((XrInstance)get_openxr_api()->get_instance(), get_openxr_api()->get_system_id(), &p);
+            state["face_support_result"] = int(r);
+            if (r == XR_SUCCESS) state["face_system_supported"] = bool(f.supportsFaceTracking);
+        }
+    }
+    void _on_state_focused() override {
+        std::lock_guard<std::mutex> guard(mutex); focused = true; retry_at = 0; try_create();
+    }
+    void _on_state_visible() override { std::lock_guard<std::mutex> guard(mutex); focused = false; }
+    void _on_state_synchronized() override { std::lock_guard<std::mutex> guard(mutex); focused = false; }
+    void _on_state_stopping() override { std::lock_guard<std::mutex> guard(mutex); focused = false; }
+    void _on_session_destroyed() override {
+        std::lock_guard<std::mutex> guard(mutex);
+        if (face && destroy_face) destroy_face(face);
+        if (eyes && destroy_eyes) destroy_eyes(eyes);
+        face = XR_NULL_HANDLE; eyes = XR_NULL_HANDLE; session = XR_NULL_HANDLE; focused = false;
+        face_at = eye_at = 0; face_time = 0;
+    }
+    void _on_instance_destroyed() override {
+        std::lock_guard<std::mutex> guard(mutex);
+        bd = pico = ext = face_fns = eye_fns = false; state.clear();
+    }
+    void _on_process() override {
+        std::lock_guard<std::mutex> guard(mutex);
+        state["face_upper_valid"] = false; state["face_lower_valid"] = false; state["eye_valid"] = false;
+        if (!focused || !session) return;
+        try_create();
+        const XrTime predicted = get_openxr_api()->get_predicted_display_time();
+        if (face && predicted > 0) {
+            float weights[XR_FACE_EXPRESSION_COUNT_BD] = {};
+            XrFacialSimulationDataGetInfoBD info{XR_TYPE_FACIAL_SIMULATION_DATA_GET_INFO_BD, nullptr, predicted};
+            XrFacialSimulationDataBD data{XR_TYPE_FACIAL_SIMULATION_DATA_BD, nullptr, XR_FACE_EXPRESSION_COUNT_BD, weights};
+            XrResult r = sample_face(face, &info, &data);
+            state["face_sample_result"] = int(r); state["face_time_ns"] = int64_t(data.time);
+            bool finite = true; PackedFloat32Array raw;
+            for (float w : weights) { raw.append(w); finite &= std::isfinite(w); }
+            state["face_weights"] = raw;
+            // No stale/frozen packet can keep the sensor path alive. Never infer validity from nonzero weights.
+            const bool valid = r == XR_SUCCESS && finite && data.time > 0 && data.time >= face_time
+                && std::abs(predicted - data.time) <= 250000000;
+            if (valid && data.time != face_time && (data.isUpperFaceDataValid || data.isLowerFaceDataValid)) {
+                face_at = now(); face_time = data.time;
+            }
+            state["face_upper_valid"] = valid && data.isUpperFaceDataValid;
+            state["face_lower_valid"] = valid && data.isLowerFaceDataValid;
+        }
+        if (eyes) {
+            XrEyeTrackerDataInfoPICO info{SWAN_EYE_DATA_INFO, nullptr};
+            XrEyeTrackerDataPICO data{SWAN_EYE_TRACKER_DATA, nullptr, {SWAN_EYE_DATA, nullptr, NAN}, {SWAN_EYE_DATA, nullptr, NAN}};
+            XrResult r = sample_eyes(eyes, &info, &data);
+            state["eye_sample_result"] = int(r);
+            float l = data.leftEyeData.openness, rr = data.rightEyeData.openness;
+            bool valid = r == XR_SUCCESS && std::isfinite(l) && std::isfinite(rr) && l >= 0 && l <= 1 && rr >= 0 && rr <= 1;
+            state["eye_valid"] = valid;
+            if (valid) {
+                eye_at = now(); state["openness_left"] = l; state["openness_right"] = rr;
+            }
+        }
+    }
+    Dictionary get_snapshot() {
+        std::lock_guard<std::mutex> guard(mutex);
+        Dictionary out = state.duplicate(true);
+        out["focused"] = focused; out["face_created"] = face != XR_NULL_HANDLE; out["eye_created"] = eyes != XR_NULL_HANDLE;
+        out["face_age_ms"] = face_at ? int64_t(now() - face_at) : int64_t(-1);
+        out["eye_age_ms"] = eye_at ? int64_t(now() - eye_at) : int64_t(-1);
+        out["eye_age_kind"] = "successful_query; API has no hardware timestamp";
+        out["granted_permissions"] = OS::get_singleton()->get_granted_permissions();
+        return out;
+    }
+};
+static SwanTracking *tracker = nullptr;
+static void initialize(ModuleInitializationLevel level) {
+    if (level == MODULE_INITIALIZATION_LEVEL_SCENE) {
+        GDREGISTER_CLASS(SwanTracking);
+        tracker = memnew(SwanTracking);
+        tracker->register_extension_wrapper();
+        Engine::get_singleton()->register_singleton("SwanTracking", tracker);
+    }
+}
+static void terminate(ModuleInitializationLevel level) {
+    if (level == MODULE_INITIALIZATION_LEVEL_SCENE && tracker) {
+        Engine::get_singleton()->unregister_singleton("SwanTracking");
+        // OpenXRAPI owns registered wrappers and deletes them during its own shutdown.
+        tracker = nullptr;
+    }
+}
+extern "C" GDExtensionBool GDE_EXPORT swan_tracking_init(GDExtensionInterfaceGetProcAddress addr, GDExtensionClassLibraryPtr lib, GDExtensionInitialization *init) {
+    GDExtensionBinding::InitObject obj(addr, lib, init);
+    obj.register_initializer(initialize); obj.register_terminator(terminate);
+    obj.set_minimum_library_initialization_level(MODULE_INITIALIZATION_LEVEL_SCENE);
+    return obj.init();
+}

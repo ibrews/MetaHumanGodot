@@ -9,14 +9,14 @@ const COOLDOWN := 0.35
 const PINCH_CLOSE := 0.028
 const PINCH_OPEN := 0.045
 const ACTIONS := [
-	["mode_a", "A  Live face"], ["mode_b", "B  Voice + mirror"],
+	["mode_a", "A  Auto live face"], ["mode_b", "B  Voice + mirror"],
 	["mode_c", "C  Performance"], ["mode_d", "D  Voice + eye contact"],
 	["character", "Swap character"], ["recenter", "Recenter mirror"],
 	["mirror", "Head mirror on/off"], ["eyes", "Gaze / eye contact"],
 	["quality", "Next quality"], ["lighting", "Lighting on/off"],
 	["body", "Body idle on/off"], ["shadows", "Shadows on/off"],
 	["info", "Info on/off"], ["microphone", "Enable / retry microphone"],
-	["close", "Close controls"],
+	["record", "Record 60s raw values"], ["close", "Close controls"],
 ]
 
 var host: Node

@@ -61,4 +61,8 @@ character.glb
 # Generated Android template and build products
 /android/
 /project.godot.desktop-bak
+/tracking/bin/
+/native/swan_tracking/*.os
+/native/swan_tracking/*.obj
+/native/swan_tracking/.sconsign*
 

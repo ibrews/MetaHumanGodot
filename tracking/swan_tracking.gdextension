@@ -1,0 +1,8 @@
+[configuration]
+entry_symbol = "swan_tracking_init"
+compatibility_minimum = "4.7"
+reloadable = false
+
+[libraries]
+android.arm64 = "res://tracking/bin/libswan_tracking.android.template_release.arm64.so"
+windows.x86_64 = "res://tracking/bin/swan_tracking.windows.template_debug.x86_64.dll"

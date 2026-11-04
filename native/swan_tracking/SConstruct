@@ -1,0 +1,9 @@
+import os
+env = SConscript(os.environ['GODOT_CPP'] + '/SConstruct')
+env.Append(CPPPATH=[os.environ['OPENXR_HEADERS'], '.'])
+env.Append(CPPDEFINES=['XR_NO_PROTOTYPES'])
+env.Append(CXXFLAGS=['-std=c++17'] if env['platform'] == 'android' else ['/std:c++17'])
+prefix = 'lib' if env['platform'] == 'android' else ''
+suffix = '.so' if env['platform'] == 'android' else '.dll'
+library = env.SharedLibrary('../../tracking/bin/' + prefix + 'swan_tracking' + env['suffix'] + suffix, ['swan_tracking.cpp'])
+Default(library)
