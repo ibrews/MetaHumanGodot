@@ -68,6 +68,10 @@ Run `python native/swan_tracking/prepare_android.py` from the project before exp
 It merges the metadata in `AndroidManifest.fragment.xml` inside the installed Android
 template's application element for the legacy advanced-eye route. No Internet permission
 is added. The test preset is signed with the locally configured debug key for sideloading.
+For an export that must not query devices, temporarily set **all** Android presets'
+`runnable` flags to `false` before launching the exporter, then restore them. Godot 4.7's
+[exporter](https://github.com/godotengine/godot/blob/4.7-stable/platform/android/export/export_plugin.cpp)
+starts ADB discovery whenever any preset is runnable; `--headless` alone does not disable it.
 
 ```text
 Godot --headless --xr-mode off --path . --script res://scenes/test_swan_tracking.gd
