@@ -387,33 +387,15 @@ func _coverage_to_alpha(tex: Texture2D, rgb: Color, red_is_coverage: bool) -> Te
 	out.generate_mipmaps()
 	return ImageTexture.create_from_image(out)
 
-# Ask for the tracking permissions AT RUNTIME. Declaring them in the manifest is not enough on
-# modern Android -- they stay denied until something requests them, and every tracker then
-# silently reports nothing. Until now this build depended on someone running `adb pm grant`
-# by hand, which is exactly the kind of invisible prerequisite that makes an app look broken
-# when it isn't. Alex/Dax wearing the headset saw no eye/face response; unrequested
-# permissions is the first thing that explains all of it at once.
-const RUNTIME_PERMISSIONS := [
-	"android.permission.RECORD_AUDIO",
-]
-
-
+# Request declared dangerous permissions as one Android batch. Concurrent individual
+# requests can be rejected while a previous permission dialog is still pending.
+# Missing entries in Godot's granted list remain "not reported", not a hardware verdict.
 func _request_runtime_permissions() -> void:
 	if OS.get_name() != "Android":
 		return
-	var granted := OS.get_granted_permissions()
-	print("[perm] already granted: ", granted.size())
-	var requested: Array = RUNTIME_PERMISSIONS.duplicate()
-	if OS.has_feature("pico"):
-		requested.append_array(["com.picovr.permission.HAND_TRACKING", "com.picovr.permission.EYE_TRACKING", "com.picovr.permission.FACE_TRACKING", "com.pico.xrpermission.ETFR", "com.pvr.tobactivate.permission.AUTH_CHECK"])
-	for p in requested:
-		if p in granted:
-			continue
-		var ok := OS.request_permission(p)
-		print("[perm] request ", p, " -> ", ok)
-	# The generic call also covers anything declared that we didn't list.
-	OS.request_permissions()
-	print("[perm] post-request granted: ", OS.get_granted_permissions())
+	print("[perm] already reported: ", OS.get_granted_permissions())
+	var dispatched := not OS.request_permissions()
+	print("[perm] manifest batch dispatched: ", dispatched, " (grants update asynchronously)")
 
 
 func _boot() -> void:

@@ -5,6 +5,10 @@ It does not create a competing XR session or transmit data. `SwanTracking.get_sn
 reports extension presence, function resolution, supported camera mode, creation/query
 results, validity, raw weights, and sample age. A missing permission in Godot's list is
 reported as **not reported**, not proof of missing hardware.
+Permissions are requested once as a manifest batch, avoiding overlapping individual
+dialogs. Godot's [Android permission utility](https://github.com/godotengine/godot/blob/4.7-stable/platform/android/java/lib/src/main/java/org/godotengine/godot/utils/PermissionsUtil.java)
+collects declared dangerous permissions into that batch. Creation retries continue
+after late grants; actual PICO permission UI remains a first-wear check.
 
 The main scene requests permissions, defaults the PICO test build to Auto Live, and
 routes valid camera weights to the existing ARKit baked shapes. Native PICO openness
