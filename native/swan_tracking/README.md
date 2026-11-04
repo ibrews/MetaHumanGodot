@@ -50,8 +50,11 @@ new recording. Files stay in app-private `user://swan-tracking-*.jsonl` storage.
   and its [pinned source](https://github.com/thoricelli/ALVR/blob/e1a7d3b51b93a564e11f483d892d7aca8d6d39a2/alvr/client_openxr/src/extra_extensions/face_tracking_phoenix.rs)
   establish the older callable PICO ABI. That PR is **unmerged** and targets older
   PICO 4 Pro/Enterprise runtimes; it does not prove Swan compatibility. The bridge
-  probes it only on a PICO-named runtime with EXT enabled, as an optional fallback
-  when the official tracker is unavailable. It preserves other tracking-mode bits,
+  probes it only on a PICO-identified runtime (name or PICO eye extension) with EXT
+  enabled. Missing trackers or two seconds without valid modern samples allow the
+  compatibility probe; missing EXT poses can request it too. A created but invalid
+  BD tracker does not suppress legacy camera samples. Valid BD channels still win.
+  It preserves other tracking-mode bits,
   clears lipsync mode bits, requires video-valid slot 1 and advancing timestamps for
   camera face, validates per-eye flags, and restores the prior mask at teardown.
 

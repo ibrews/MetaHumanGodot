@@ -86,6 +86,14 @@ func run() -> void:
 	check(Frame.legacy_gaze(legacy).size() == 2, "valid head-relative per-eye directions accepted")
 	legacy.legacy_eye_age_ms = 251
 	check(Frame.legacy_gaze(legacy).is_empty(), "stale per-eye direction rejected")
+	legacy.legacy_face_valid = true
+	f = frame()
+	f.face_lower_valid = false
+	f.face_weights[5] = 0.4
+	var mixed := legacy.duplicate(true)
+	mixed.merge(f, true)
+	var combined := Frame.face_shapes(mixed)
+	check(is_equal_approx(combined.jawOpen, 0.9) and is_equal_approx(combined.eyeBlinkLeft, 0.4), "legacy lower face fills an invalid modern channel while valid BD upper face wins")
 	var h = load("res://scenes/vr.gd").new()
 	var target := FaceTarget.new()
 	h._rel = target
@@ -128,6 +136,8 @@ func run() -> void:
 	if Engine.has_singleton("SwanTracking"):
 		var state: Dictionary = Engine.get_singleton("SwanTracking").get_snapshot()
 		check(not state.face_created and not state.eye_created and state.face_age_ms == -1, "no-runtime bridge reports no samples honestly")
+		Engine.get_singleton("SwanTracking").request_legacy_gaze()
+		check(Engine.get_singleton("SwanTracking").get_snapshot().legacy_gaze_requested, "missing EXT poses can request the native compatibility probe")
 	var cfg := ConfigFile.new()
 	cfg.load("res://export_presets.cfg")
 	check(cfg.get_value("preset.2.options", "package/unique_name") == "com.agilelens.mhswanlive.faceeye", "test APK has new package id")

@@ -1524,6 +1524,8 @@ func _eyes_tick() -> void:
 	if not live:
 		_gaze_source = "eye contact (not sensor)"
 		_gaze_node.global_position = _xr_cam.global_position
+		if _gaze_use_sensor and _tracking_focused() and Time.get_ticks_msec() > 2000 and _native_frame.get("ext_gaze_extension", false) and not _native_frame.get("legacy_gaze_requested", false) and Engine.has_singleton("SwanTracking"):
+			Engine.get_singleton("SwanTracking").request_legacy_gaze()
 	if live and not _gaze_logged:
 		_gaze_logged = true
 		print("[eyes] live gaze input; avatar-relative target enabled")

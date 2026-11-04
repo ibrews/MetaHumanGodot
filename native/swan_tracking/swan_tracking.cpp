@@ -28,6 +28,7 @@ class SwanTracking : public OpenXRExtensionWrapper {
     PFN_xrGetEyeDataPICO sample_eyes = nullptr;
     Dictionary state;
     uint64_t retry_at = 0, face_at = 0, eye_at = 0;
+    uint64_t face_lower_grace_at = 0, eye_grace_at = 0;
     XrTime face_time = 0;
     bool face_fns = false, eye_fns = false;
     SwanStartEye legacy_start = nullptr;
@@ -36,6 +37,7 @@ class SwanTracking : public OpenXRExtensionWrapper {
     SwanGetLegacyEyes legacy_eyes = nullptr;
     SwanGetLegacyFace legacy_face = nullptr;
     bool legacy_started = false, legacy_mask_saved = false;
+    bool legacy_face_requested = false, legacy_gaze_requested = false;
     uint64_t legacy_old_mask = 0, legacy_face_at = 0, legacy_eye_at = 0;
     XrTime legacy_face_time = 0, legacy_eye_time = 0;
     static uint64_t now() { return Time::get_singleton()->get_ticks_msec(); }
@@ -53,6 +55,7 @@ class SwanTracking : public OpenXRExtensionWrapper {
             const XrResult r = create_eyes(session, &ci, &eyes);
             state["eye_create_result"] = int(r);
             if (r != XR_SUCCESS) eyes = XR_NULL_HANDLE;
+            else eye_grace_at = now();
         }
         if (bd && face_fns && !face) {
             uint32_t count = 0;
@@ -77,30 +80,44 @@ class SwanTracking : public OpenXRExtensionWrapper {
                     r = create_face(session, &ci, &face);
                     state["face_create_result"] = int(r);
                     if (r != XR_SUCCESS) face = XR_NULL_HANDLE;
+                    else face_lower_grace_at = now();
                 }
             }
         }
-        if ((!eyes || !face) && !legacy_started && legacy_start && legacy_set && legacy_get) {
+        // A handle alone is not evidence of usable samples. Give modern routes
+        // two seconds to produce data before probing the older sensor interface.
+        const bool need_face = !face || now() - face_lower_grace_at > 2000;
+        const bool need_eye = !eyes || now() - eye_grace_at > 2000 || legacy_gaze_requested;
+        if ((need_face || need_eye) && (!legacy_started || (need_face && !legacy_face_requested && legacy_face))
+                && legacy_start && legacy_set && legacy_get) {
             uint64_t current = 0;
             XrResult r = legacy_get(session, &current);
             state["legacy_get_mode_result"] = int(r);
             if (r == XR_SUCCESS) {
                 if (!legacy_mask_saved) { legacy_old_mask = current; legacy_mask_saved = true; }
-                r = legacy_start(session);
+                r = legacy_started ? XR_SUCCESS : legacy_start(session);
                 state["legacy_start_result"] = int(r);
                 if (r == XR_SUCCESS) {
                     // Preserve existing mode flags; request camera face, never lipsync flags.
-                    const uint64_t desired = (current & ~uint64_t(0x2100)) | uint64_t(4) | ((!face && legacy_face) ? uint64_t(8) : 0);
+                    const bool request_face = need_face && legacy_face;
+                    const uint64_t desired = (current & ~uint64_t(0x2100)) | uint64_t(4) | (request_face ? uint64_t(8) : 0);
                     r = legacy_set(session, desired);
                     state["legacy_set_mode_result"] = int(r);
                     legacy_started = r == XR_SUCCESS;
+                    if (legacy_started) legacy_face_requested |= request_face;
                 }
             }
         }
     }
 protected:
-    static void _bind_methods() { ClassDB::bind_method(D_METHOD("get_snapshot"), &SwanTracking::get_snapshot); }
+    static void _bind_methods() {
+        ClassDB::bind_method(D_METHOD("get_snapshot"), &SwanTracking::get_snapshot);
+        ClassDB::bind_method(D_METHOD("request_legacy_gaze"), &SwanTracking::request_legacy_gaze);
+    }
 public:
+    void request_legacy_gaze() {
+        std::lock_guard<std::mutex> guard(mutex); legacy_gaze_requested = true;
+    }
     Dictionary _get_requested_extensions(uint64_t) override {
         Dictionary d;
         d["XR_BD_facial_simulation"] = uint64_t(&bd);
@@ -127,7 +144,10 @@ public:
         if (instance_props && instance_props((XrInstance)get_openxr_api()->get_instance(), &props) == XR_SUCCESS) {
             String runtime(props.runtimeName);
             state["runtime"] = runtime;
-            if (ext && runtime.to_lower().contains("pico")) {
+            const String name = runtime.to_lower();
+            const bool identified_pico = pico || name.contains("pico") || name.begins_with("pxr");
+            state["legacy_probe_allowed"] = ext && identified_pico;
+            if (ext && identified_pico) {
                 resolve(legacy_start, "xrStartEyeTrackingPICO");
                 resolve(legacy_set, "xrSetTrackingModePICO");
                 resolve(legacy_get, "xrGetTrackingModePICO");
@@ -151,7 +171,9 @@ public:
         }
     }
     void _on_state_focused() override {
-        std::lock_guard<std::mutex> guard(mutex); focused = true; retry_at = 0; try_create();
+        std::lock_guard<std::mutex> guard(mutex); focused = true; retry_at = 0;
+        face_lower_grace_at = eye_grace_at = now();
+        try_create();
     }
     void _on_state_visible() override { std::lock_guard<std::mutex> guard(mutex); focused = false; }
     void _on_state_synchronized() override { std::lock_guard<std::mutex> guard(mutex); focused = false; }
@@ -162,6 +184,8 @@ public:
         if (eyes && destroy_eyes) destroy_eyes(eyes);
         if (legacy_mask_saved && legacy_set && session) legacy_set(session, legacy_old_mask);
         legacy_started = legacy_mask_saved = false;
+        legacy_face_requested = legacy_gaze_requested = false;
+        face_lower_grace_at = eye_grace_at = 0;
         legacy_face_at = legacy_eye_at = 0; legacy_face_time = legacy_eye_time = 0;
         face = XR_NULL_HANDLE; eyes = XR_NULL_HANDLE; session = XR_NULL_HANDLE; focused = false;
         face_at = eye_at = 0; face_time = 0;
@@ -193,6 +217,7 @@ public:
             const bool valid = r == XR_SUCCESS && finite && data.time > 0 && data.time >= face_time
                 && std::abs(predicted - data.time) <= 250000000;
             if (valid && data.time != face_time && (data.isUpperFaceDataValid || data.isLowerFaceDataValid)) {
+                if (data.isLowerFaceDataValid) face_lower_grace_at = now();
                 face_at = now(); face_time = data.time;
             }
             state["face_upper_valid"] = valid && data.isUpperFaceDataValid;
@@ -207,11 +232,11 @@ public:
             bool valid = r == XR_SUCCESS && std::isfinite(l) && std::isfinite(rr) && l >= 0 && l <= 1 && rr >= 0 && rr <= 1;
             state["eye_valid"] = valid;
             if (valid) {
-                eye_at = now(); state["openness_left"] = l; state["openness_right"] = rr;
+                eye_at = eye_grace_at = now(); state["openness_left"] = l; state["openness_right"] = rr;
             }
         }
         if (legacy_started && predicted > 0) {
-            if (!face && legacy_face) {
+            if (legacy_face_requested && legacy_face) {
                 SwanLegacyFace data{};
                 const XrResult r = legacy_face(session, predicted, 0, &data);
                 state["legacy_face_sample_result"] = int(r);
@@ -228,7 +253,7 @@ public:
                 state["legacy_upper_valid"] = valid && data.videoValid[0] == 1.0f;
                 state["legacy_lower_valid"] = valid && data.videoValid[1] == 1.0f;
             }
-            if (!eyes && legacy_eyes) {
+            if (legacy_eyes) {
                 SwanLegacyEyes data{};
                 const XrResult r = legacy_eyes(session, predicted, &data);
                 state["legacy_eye_sample_result"] = int(r);
@@ -268,6 +293,8 @@ public:
         out["eye_age_ms"] = eye_at ? int64_t(now() - eye_at) : int64_t(-1);
         out["eye_age_kind"] = "successful_query; API has no hardware timestamp";
         out["legacy_started"] = legacy_started;
+        out["legacy_face_requested"] = legacy_face_requested;
+        out["legacy_gaze_requested"] = legacy_gaze_requested;
         out["legacy_face_age_ms"] = legacy_face_at ? int64_t(now() - legacy_face_at) : int64_t(-1);
         out["legacy_eye_age_ms"] = legacy_eye_at ? int64_t(now() - legacy_eye_at) : int64_t(-1);
         return out;
