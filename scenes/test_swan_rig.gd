@@ -136,8 +136,16 @@ func run() -> void:
 		var image := root.get_texture().get_image()
 		check(image.save_png(output.path_join(variant + ".png")) == OK, variant + " native render saved")
 		results.append({"case": variant, "eye_rotation": [pose.x, pose.y, pose.z, pose.w], "jaw": model._bs_values.get("jawOpen", 0), "blink_left": model._bs_values.get("eyeBlinkLeft", 0), "blink_right": model._bs_values.get("eyeBlinkRight", 0), "synthetic": true})
-	XRServer.remove_tracker(tracker)
 	h.synthetic_audio = false
+	h._native_frame = {}
+	h._gaze_use_sensor = true
+	h._toggle_look_at_me()
+	h._eyes_tick()
+	check(not h._gaze_live and model._gaze_target == h._gaze_node, "controller eye contact is labelled non-sensor and keeps the live target connected")
+	h._toggle_look_at_me()
+	h._eyes_tick()
+	check(h._gaze_live and model._gaze_target == h._gaze_node, "controller can restore sensor gaze without losing the eye driver target")
+	XRServer.remove_tracker(tracker)
 	h._clear_live_shapes()
 	h._native_frame = {"focused": true, "ext_gaze_extension": true, "pico_eye_extension": true, "bd_extension": false, "eye_created": true, "face_created": false, "eye_age_ms": 5, "face_age_ms": -1, "eye_sample_result": 0, "legacy_started": false}
 	h._bd_shapes = {}

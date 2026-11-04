@@ -1064,19 +1064,17 @@ func _apply_shadows() -> void:
 		n += 1
 	print("[vr] shadows ", ("ON" if _shadows_on else "OFF"), " on ", n, " light(s)")
 
-# Eye contact: release.gd points the iris at its Camera3D (XR-dormant), so we toggle that gaze on
-# and park the camera on the viewer each frame (done in _update_interactive). Off = idle eyes.
+# Right-stick click switches eye contact and sensor gaze without disconnecting
+# the target that the live eye driver updates each frame.
 func _toggle_look_at_me() -> void:
-	_look_at_me = not _look_at_me
+	_gaze_use_sensor = not _gaze_use_sensor
+	_look_at_me = not _gaze_use_sensor
 	var pd = _rel.get("p") if _rel else null
 	if pd is Dictionary:
-		pd["eye_look_cam"] = _look_at_me
-	# Point release.gd's eye gaze at the headset (or release it). Passing the node means the gaze
-	# auto-tracks the viewer with no per-frame parking â€” and it survives release.gd's camera driver,
-	# which repositions its own _camera to the orbit rig every frame (so parking _camera never worked).
+		pd["eye_look_cam"] = true
 	if _rel and _rel.has_method("set_vr_gaze_target"):
-		_rel.set_vr_gaze_target(_xr_cam if _look_at_me else null)
-	print("[vr] eye contact ", _look_at_me)
+		_rel.set_vr_gaze_target(_gaze_node if _gaze_node != null else _xr_cam)
+	print("[vr] eye contact ", _look_at_me, " | sensor gaze requested ", _gaze_use_sensor)
 
 # Per-frame interactive bits: keep the gaze on the viewer, and let the right trigger paint the light.
 func _update_interactive(_dt: float) -> void:
